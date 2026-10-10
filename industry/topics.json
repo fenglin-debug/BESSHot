@@ -1,0 +1,46 @@
+{
+  "exportedAt": "2026-09-29",
+  "groups": [
+    {
+      "key": "company",
+      "name": "公司与机构",
+      "blurb": "按厂商、开发商与采购主体追踪：谁中标、谁供货、谁在建"
+    },
+    {
+      "key": "field",
+      "name": "市场与方向",
+      "blurb": "按区域与技术方向看：欧洲、美国、中东、澳大利亚、长时储能、并网"
+    },
+    {
+      "key": "genre",
+      "name": "内容形态",
+      "blurb": "按内容类型浏览：政策、招标、项目、产业链"
+    }
+  ],
+  "topics": [
+    { "slug": "catl", "name": "CATL 宁德时代", "group": "company", "entityId": "catl", "tags": ["CATL", "entity:catl"], "definition": "宁德时代电芯、储能系统和海外供货协议。", "related": ["sungrow", "supply-chain", "tech"] },
+    { "slug": "byd", "name": "BYD 比亚迪", "group": "company", "entityId": "byd", "tags": ["BYD", "entity:byd"], "definition": "比亚迪储能系统、中东与澳洲项目供货。", "related": ["catl", "projects", "tenders"] },
+    { "slug": "sungrow", "name": "Sungrow 阳光电源", "group": "company", "entityId": "sungrow", "tags": ["Sungrow", "entity:sungrow"], "definition": "阳光电源 PCS 与储能系统、海外工厂与大单。", "related": ["fluence", "tech", "supply-chain"] },
+    { "slug": "fluence", "name": "Fluence", "group": "company", "entityId": "fluence", "tags": ["Fluence", "entity:fluence"], "definition": "Fluence 系统集成、电芯采购框架与美国产能。", "related": ["tesla", "eve", "market"] },
+    { "slug": "tesla", "name": "Tesla Megapack", "group": "company", "entityId": "tesla", "tags": ["Tesla", "entity:tesla"], "definition": "Tesla Megapack 供货、澳洲与欧洲大型项目。", "related": ["fluence", "projects", "australia"] },
+    { "slug": "hithium", "name": "Hithium 海辰", "group": "company", "entityId": "hithium", "tags": ["Hithium", "entity:hithium"], "definition": "海辰储能电芯与系统出海。", "related": ["catl", "supply-chain"] },
+    { "slug": "eve", "name": "EVE Energy", "group": "company", "entityId": "eve", "tags": ["EVE", "entity:eve"], "definition": "亿纬锂能储能电芯与集成商框架协议。", "related": ["fluence", "supply-chain"] },
+    { "slug": "acwa", "name": "ACWA Power", "group": "company", "entityId": "acwa", "tags": ["ACWA Power", "entity:acwa"], "definition": "ACWA Power 在沙特独立储能招标中的开发与中标。", "related": ["masdar", "middle-east", "tenders"] },
+    { "slug": "masdar", "name": "Masdar", "group": "company", "entityId": "masdar", "tags": ["Masdar", "entity:masdar"], "definition": "Masdar 在海湾光储与独立储能项目中的角色。", "related": ["acwa", "middle-east"] },
+    { "slug": "nyserda", "name": "NYSERDA", "group": "company", "entityId": "nyserda", "tags": ["NYSERDA", "entity:nyserda"], "definition": "纽约州大宗储能采购与 Index Storage Credit。", "related": ["usa", "tenders", "policy"] },
+    { "slug": "terna", "name": "Terna / MACSE", "group": "company", "entityId": "terna", "tags": ["Terna", "entity:terna"], "definition": "意大利 TSO 储能拍卖 MACSE 的规则、出清与下一轮。", "related": ["europe", "tenders"] },
+    { "slug": "aemo", "name": "AEMO", "group": "company", "entityId": "aemo", "tags": ["AEMO", "entity:aemo"], "definition": "澳大利亚电力市场运营商的规划、并网与可靠性报告。", "related": ["australia", "projects"] },
+    { "slug": "europe", "name": "欧洲市场", "group": "field", "tags": ["容量市场"], "definition": "欧盟法规、成员国拍卖、英国容量市场与并网改革。", "related": ["terna", "policy", "tenders"] },
+    { "slug": "usa", "name": "美国市场", "group": "field", "tags": ["并网"], "definition": "ITC/FEOC、ISO 并网队列、州采购与数据中心共址。", "related": ["nyserda", "policy", "market"] },
+    { "slug": "middle-east", "name": "中东市场", "group": "field", "tags": ["独立储能"], "definition": "沙特 SPPC、阿联酋 EWEC/DEWA、阿曼单一买方招标。", "related": ["acwa", "masdar", "tenders"] },
+    { "slug": "australia", "name": "澳大利亚市场", "group": "field", "tags": ["光储"], "definition": "CIS、州级 LTESA/FERM、AEMO 并网与项目落地。", "related": ["aemo", "tesla", "tenders"] },
+    { "slug": "ldes", "name": "长时储能", "group": "field", "tags": ["长时储能"], "definition": "8 小时以上储能技术、cap-and-floor 与容量产品。", "related": ["europe", "tech"] },
+    { "slug": "interconnection", "name": "并网", "group": "field", "tags": ["并网"], "definition": "并网队列、连接改革、电网约束与投运节奏。", "related": ["usa", "australia", "projects"] },
+    { "slug": "policy", "name": "政策监管", "group": "genre", "tags": ["政策监管"], "definition": "法规生效、税收合规、市场规则与监管处罚。", "related": ["tenders", "usa", "europe"] },
+    { "slug": "tenders", "name": "招标采购", "group": "genre", "tags": ["招标采购"], "definition": "招标文件、资格名单、出清价与授标。", "related": ["projects", "middle-east"] },
+    { "slug": "projects", "name": "项目进展", "group": "genre", "tags": ["项目进展"], "definition": "许可、融资关闭、开工、并网投运。", "related": ["tenders", "interconnection"] },
+    { "slug": "supply-chain", "name": "产业链", "group": "genre", "tags": ["产业链"], "definition": "电芯价格、产能、供货大单、关税与合规设备。", "related": ["catl", "tech"] },
+    { "slug": "tech", "name": "技术产品", "group": "genre", "tags": ["技术产品"], "definition": "新产品、系统架构、安全标准与长时技术。", "related": ["ldes", "supply-chain"] },
+    { "slug": "market", "name": "市场融资", "group": "genre", "tags": ["市场融资"], "definition": "装机数据、融资并购、客户采购与共址需求。", "related": ["fluence", "usa"] }
+  ]
+}

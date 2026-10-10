@@ -1,0 +1,15 @@
+node_modules
+apps/web/node_modules
+apps/web/build
+apps/web/.react-router
+.data
+.env
+.env.*
+!.env.example
+.git
+.github
+*.log
+package/
+fontsource-noto-sans-sc-*.tgz
+docs/海外储能信息源清单.md
+docs/海外储能信息源索引.csv
