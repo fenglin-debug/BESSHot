@@ -158,8 +158,18 @@
     {
       "id": "rss-neso",
       "name": "NESO",
-      "kind": "rss",
-      "config": { "feedUrl": "https://www.neso.energy/rss.xml", "_aihot": { "initialBackfillLimit": 8 } },
+      "kind": "web_list",
+      "config": {
+        "url": "https://www.neso.energy/news-and-events",
+        "allowUrlPrefixes": ["https://www.neso.energy/news/"],
+        "itemSelector": "#block-views-block-news-block-1 article.node--type-article",
+        "linkSelector": "a.article-link[rel='bookmark']",
+        "titleSelector": ".article-title",
+        "publishedAtRegex": "class=\"published-read\"[^>]*>\\s*(\\d{1,2}\\s+[A-Za-z]+\\s+\\d{4})",
+        "publishedAtUtcOffset": "+00:00",
+        "detail": { "maxFetches": 8, "titleSelector": "h1", "titleAuthoritative": true },
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
       "tier": "T1",
       "first_party": true,
       "owner_entity_id": "neso",
