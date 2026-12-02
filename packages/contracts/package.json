@@ -3,10 +3,11 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
     "./*": "./src/*.ts"
   },
   "dependencies": {
-    "@aihot/industry": "*"
+    "@aihot/industry": "*",
+    "@aihot/site": "*",
+    "react-router": "8.5.3"
   }
 }

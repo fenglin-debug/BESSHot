@@ -1,15 +1,16 @@
 // Operator settings: about-page QR codes (replaced without a release), notification targets
 // (switching a group on records enabled_at so older content is never back-filled) and per-service
 // request budgets (the circuit breaker paid calls check before sending).
+import type { AdminBudget, AdminNotifyTarget, AdminSettings, BeforeJson } from "@aihot/contracts/admin";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
 import { config } from "../config.ts";
 import { sql } from "../db.ts";
 import { sha256 } from "../lib/ids.ts";
-import { ensureContentTargets } from "../notify/deliver.ts";
-import { loadContact, type ContactSettings } from "../site/contact.ts";
-import { audit } from "./auth.ts";
+import { loadContact, saveContact, type ContactSettings } from "../site/contact.ts";
+import { audit } from "../audit.ts";
+import { ensureContentTargets, pushEnabled } from "../notify/deliver.ts";
 
 const MAX_QR_BYTES = 2 * 1024 * 1024;
 
@@ -26,20 +27,20 @@ export async function replaceContactQr(input: { slot: keyof ContactSettings; dat
   await writeFile(path.join(dir, name), input.data);
   const before = await loadContact();
   const next = { ...before, [input.slot]: `/contact/${name}` };
-  await sql`INSERT INTO settings (key, value, updated_by) VALUES ('contact_qr', ${sql.json(next)}, ${actor})
-            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`;
+  await saveContact(next, actor);
   await audit(actor, "settings.contact_qr", "settings:contact_qr", null, { [input.slot]: before[input.slot] }, { [input.slot]: next[input.slot] });
   return next;
 }
 
-function pushEnabledHere(kind: string): boolean {
-  if (kind === "wecom_webhook") return config.wecomContentPushEnabled;
-  return config.feishuContentPushEnabled;
+/** The settings page: contact QR codes, content push targets and paid-service budgets. */
+export async function settingsOverview(): Promise<BeforeJson<AdminSettings>> {
+  const [contact, targets, budgets] = await Promise.all([loadContact(), listTargets(), listBudgets()]);
+  return { contact, targets, budgets };
 }
 
-export async function listTargets() {
+export async function listTargets(): Promise<BeforeJson<AdminNotifyTarget>[]> {
   await ensureContentTargets();
-  return sql`
+  return sql<BeforeJson<AdminNotifyTarget>[]>`
     SELECT t.key, t.purpose, t.kind, t.enabled, t.enabled_at, t.config_ref, t.note, t.updated_at,
            (SELECT count(*)::int FROM deliveries d WHERE d.target_key = t.key AND d.created_at > now() - interval '7 days') AS deliveries_7d,
            (SELECT max(d.sent_at) FROM deliveries d WHERE d.target_key = t.key) AS last_sent_at
@@ -52,14 +53,13 @@ export async function setTargetEnabled(key: string, enabled: boolean, reason: st
   if (!before) return null;
   const [after] = await sql`
     UPDATE notify_targets SET enabled = ${enabled}, enabled_at = CASE WHEN ${enabled} AND NOT enabled THEN now() ELSE enabled_at END, updated_at = now()
-    WHERE key = ${key} RETURNING key, kind, enabled, enabled_at`;
+    WHERE key = ${key} RETURNING key, enabled, enabled_at, kind`;
   await audit(actor, enabled ? "notify.enable" : "notify.disable", `notify-target:${key}`, reason, before, after);
-  if (!after) return null;
-  return { ...after, pushEnabledHere: pushEnabledHere(String(after.kind)) };
+  return { ...after, pushEnabledHere: pushEnabled(after.kind) };
 }
 
-export async function listBudgets() {
-  return sql`
+export async function listBudgets(): Promise<BeforeJson<AdminBudget>[]> {
+  return sql<BeforeJson<AdminBudget>[]>`
     SELECT b.service, b.per_minute, b.per_hour, b.per_day, b.note, b.updated_at,
            (SELECT count(*)::int FROM receipt_attempts a WHERE a.service = b.service AND a.origin = 'live' AND a.started_at > now() - interval '1 day') AS used_day,
            (SELECT count(*)::int FROM receipt_attempts a WHERE a.service = b.service AND a.origin = 'live' AND a.started_at > now() - interval '1 hour') AS used_hour

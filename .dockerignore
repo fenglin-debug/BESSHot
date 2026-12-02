@@ -9,7 +9,3 @@ apps/web/.react-router
 .git
 .github
 *.log
-package/
-fontsource-noto-sans-sc-*.tgz
-docs/海外储能信息源清单.md
-docs/海外储能信息源索引.csv

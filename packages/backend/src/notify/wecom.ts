@@ -1,8 +1,23 @@
 // WeCom group-robot webhook for content groups. Markdown is the card format the robot accepts;
-// the payload stored on a delivery is `{ markdown }`, so a resend posts the same text.
-// Success is HTTP 2xx and errcode 0. Markdown is clipped to the robot's 4096-byte limit.
+// the payload stored on a delivery is `{ markdown }`, so a resend posts the same shape.
+// Uses Feishu's sendWebhook outcome rules (HTTP 2xx and errcode 0). Markdown is clipped to 4096 bytes.
+import { SITE } from "@aihot/site";
+import { itemUrl } from "../publication/links.ts";
+import { sendWebhook } from "./feishu.ts";
 
 const MARKDOWN_MAX_BYTES = 4096;
+
+export interface WecomContent {
+  title: string;
+  category: string | null;
+  sourceName: string;
+  published: string;
+  summary: string | null;
+  reason: string | null;
+  reasonLabel: string;
+  articleId: string;
+  url: string;
+}
 
 export function clipWecomMarkdown(content: string, max = MARKDOWN_MAX_BYTES): string {
   if (Buffer.byteLength(content, "utf8") <= max) return content;
@@ -19,6 +34,7 @@ export function clipWecomMarkdown(content: string, max = MARKDOWN_MAX_BYTES): st
 }
 
 export function wecomMarkdownFrom(payload: unknown): string {
+  if (typeof payload === "string") return payload;
   if (payload && typeof payload === "object" && "markdown" in payload) {
     const value = (payload as { markdown: unknown }).markdown;
     if (typeof value === "string") return value;
@@ -26,20 +42,24 @@ export function wecomMarkdownFrom(payload: unknown): string {
   return "";
 }
 
-export async function postWecomWebhook(url: string, markdown: string): Promise<{ ok: boolean; status: number; body: string }> {
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ msgtype: "markdown", markdown: { content: clipWecomMarkdown(markdown) } }),
-    signal: AbortSignal.timeout(15_000),
-  });
-  const body = await res.text();
-  let ok = res.ok;
-  try {
-    const json = JSON.parse(body) as { errcode?: number };
-    ok = ok && json.errcode === 0;
-  } catch {
-    // non-JSON body
-  }
-  return { ok, status: res.status, body: body.slice(0, 500) };
+/** A link target ends at the first ")" or space: percent-encode them so original URLs stay whole. */
+const href = (url: string) => url.replace(/[()<> ]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+export function wecomMarkdown(c: WecomContent): { markdown: string } {
+  const text = [
+    `**${c.title}**`,
+    c.category ? `<font color="comment">${c.category}</font>` : null,
+    `${c.sourceName} · ${c.published}`,
+    c.summary || null,
+    c.reason ? `**${c.reasonLabel}**：${c.reason}` : null,
+    `[${SITE.name} 查看](${href(itemUrl(c.articleId))})  [原文](${href(c.url)})`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return { markdown: clipWecomMarkdown(text) };
+}
+
+export function postWecom(url: string, message: unknown): Promise<{ status: "sent" | "failed" | "unknown"; body: string }> {
+  const markdown = clipWecomMarkdown(wecomMarkdownFrom(message));
+  return sendWebhook(url, { msgtype: "markdown", markdown: { content: markdown } }, (json) => json?.errcode);
 }

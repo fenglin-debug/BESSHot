@@ -72,5 +72,5 @@ test("a required offsite backup is reported when the store is missing or the las
   await sql`DELETE FROM settings WHERE key = 'backup.last'`;
   const optedOutQuiet = backupFindings(await collectFindings());
   assert.equal(optedOutQuiet[0]!.key, "backup.stale");
-  assert.equal(optedOutQuiet[0]!.level, "digest");
+  assert.equal(optedOutQuiet[0]!.level, "later");
 });

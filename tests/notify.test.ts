@@ -1,6 +1,6 @@
 // Content-group delivery: WeCom group robots get markdown, Feishu still gets its interactive card,
 // the WeCom valve skips without leaving the process, and a missing markdown payload is recorded
-// once so Codex-style Feishu-only subjects are not retried forever.
+// once so Feishu-only subjects are not retried forever.
 import "./setup.ts";
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
@@ -9,8 +9,8 @@ import { closeDb, sql } from "@aihot/backend/db";
 import { stopBoss } from "@aihot/backend/jobs/queue";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { deliverContent, ensureContentTargets, resendDelivery } from "@aihot/backend/notify/deliver";
-import { pushSelected, selectedMarkdown } from "@aihot/backend/notify/selected";
-import { clipWecomMarkdown } from "@aihot/backend/notify/wecom";
+import { pushSelected } from "@aihot/backend/notify/selected";
+import { clipWecomMarkdown, wecomMarkdown } from "@aihot/backend/notify/wecom";
 import { publishArticle } from "@aihot/backend/publication/publish";
 import { itemUrl } from "@aihot/backend/publication/links";
 import { tag } from "./setup.ts";
@@ -66,7 +66,7 @@ async function article(): Promise<string> {
   n += 1;
   const { articleId } = await upsertMaterial({
     sourceId: SOURCE, url: `https://example.com/notify-${T}-${n}`, title: `Notify ${n}`,
-    bodyText: `BODY-${T}-${n}`, bodyHtml: `<p>BODY-${T}-${n}</p>`, bodyStatus: "ok", via: "fetch", publishedAt: new Date(),
+    bodyText: `BODY-${T}-${n}`, bodyHtml: `<p>BODY-${T}-${n}</p>`, bodyStatus: "ok", via: "fetch", publishedAt: new Date(Date.now() - 60_000),
   });
   await sql`INSERT INTO analyses (article_id, input_revision, origin, relevance, category, title_zh, summary_zh, reason_zh, score, selected)
             VALUES (${articleId}, 1, 'rule', 'pass', 'projects', ${`标题${n}-${T}`}, ${`摘要${n}-${T}`}, ${`理由${n}-${T}`}, 90, true)`;
@@ -75,14 +75,14 @@ async function article(): Promise<string> {
 }
 
 test("WeCom markdown keeps the title, reason, category and both links", () => {
-  const md = selectedMarkdown({
-    article_id: "art-1", title: "意大利招标出清", summary: "容量价格下降。", reason: "影响南欧项目回报",
-    category: "tenders", source_name: "Terna", url: "https://example.com/terna",
+  const { markdown: md } = wecomMarkdown({
+    articleId: "art-1", title: "意大利招标出清", summary: "容量价格下降。", reason: "影响南欧项目回报",
+    reasonLabel: "推荐理由", category: "招标采购", sourceName: "Terna", published: "12月2日发布", url: "https://example.com/terna",
   });
   assert.match(md, /\*\*意大利招标出清\*\*/);
   assert.match(md, /招标采购/);
   assert.match(md, /\*\*推荐理由\*\*：影响南欧项目回报/);
-  assert.match(md, /来源：Terna/);
+  assert.match(md, /Terna · 12月2日发布/);
   assert.match(md, /\[BESSHot 查看\]\(/);
   assert.ok(md.includes(itemUrl("art-1")));
   assert.match(md, /\[原文\]\(https:\/\/example.com\/terna\)/);
@@ -99,8 +99,8 @@ test("an enabled WeCom target receives markdown when its valve is on", async () 
   await target(WECOM, "wecom_webhook", "WECOM_PUSH_WEBHOOK_URL");
   config.wecomContentPushEnabled = true;
   const results = await deliverContent({
-    subjectKind: "selected", subjectId: `s-${T}-1`, dedupeKey: `selected:article:s-${T}-1`,
-    contentAt: new Date(), card: { header: { title: "card" } }, markdown: "**标题**\n\n摘要",
+    subjectKind: "custom", subjectId: `s-${T}-1`, dedupeKey: `selected:article:s-${T}-1`,
+    contentAt: new Date(), card: { header: { title: "card" } }, wecom: { markdown: "**标题**\n\n摘要" },
   });
   assert.deepEqual(results, [{ target: WECOM, status: "sent" }]);
   assert.equal(posted.length, 1);
@@ -114,8 +114,8 @@ test("the WeCom valve records skipped and does not call the robot", async () => 
   await target(WECOM, "wecom_webhook", "WECOM_PUSH_WEBHOOK_URL");
   config.wecomContentPushEnabled = false;
   const results = await deliverContent({
-    subjectKind: "selected", subjectId: `s-${T}-2`, dedupeKey: `selected:article:s-${T}-2`,
-    contentAt: new Date(), card: {}, markdown: "**标题**",
+    subjectKind: "custom", subjectId: `s-${T}-2`, dedupeKey: `selected:article:s-${T}-2`,
+    contentAt: new Date(), card: {}, wecom: { markdown: "**标题**" },
   });
   assert.deepEqual(results, [{ target: WECOM, status: "skipped" }]);
   assert.equal(posted.length, 0);
@@ -126,14 +126,14 @@ test("a WeCom target without markdown is skipped once and not retried", async ()
   await target(WECOM, "wecom_webhook", "WECOM_PUSH_WEBHOOK_URL");
   config.wecomContentPushEnabled = true;
   const req = {
-    subjectKind: "codex_reset" as const, subjectId: `e-${T}`, dedupeKey: `codex:${T}:e:announce`,
-    contentAt: new Date(), card: { header: { title: "reset" } },
+    subjectKind: "custom" as const, subjectId: `e-${T}`, dedupeKey: `custom:${T}:e:announce`,
+    contentAt: new Date(), card: { header: { title: "notice" } },
   };
   assert.deepEqual(await deliverContent(req), [{ target: WECOM, status: "skipped" }]);
   assert.deepEqual(await deliverContent(req), []);
   assert.equal(posted.length, 0);
   const [row] = await sql<{ status: string; response: string | null }[]>`SELECT status, response FROM deliveries WHERE target_key = ${WECOM} AND dedupe_key = ${req.dedupeKey}`;
-  assert.deepEqual(row, { status: "skipped", response: "no markdown payload" });
+  assert.deepEqual(row, { status: "skipped", response: "no message for this channel" });
   config.wecomContentPushEnabled = false;
 });
 
@@ -145,8 +145,8 @@ test("Feishu still posts an interactive card while WeCom posts markdown", async 
   config.feishuContentPushEnabled = true;
   const card = { header: { title: { tag: "plain_text", content: "飞书标题" } } };
   const results = await deliverContent({
-    subjectKind: "selected", subjectId: `s-${T}-3`, dedupeKey: `selected:article:s-${T}-3`,
-    contentAt: new Date(), card, markdown: "**飞书标题**",
+    subjectKind: "custom", subjectId: `s-${T}-3`, dedupeKey: `selected:article:s-${T}-3`,
+    contentAt: new Date(), card, wecom: { markdown: "**飞书标题**" },
   });
   assert.equal(results.filter((r) => r.status === "sent").length, 2);
   const wecom = posted.find((p) => p.url === WECOM_URL);
@@ -162,8 +162,8 @@ test("content older than enabled_at is not back-filled", async () => {
   await target(WECOM, "wecom_webhook", "WECOM_PUSH_WEBHOOK_URL", new Date());
   config.wecomContentPushEnabled = true;
   const results = await deliverContent({
-    subjectKind: "selected", subjectId: `s-${T}-old`, dedupeKey: `selected:article:s-${T}-old`,
-    contentAt: new Date(Date.now() - 3600_000), card: {}, markdown: "**旧文**",
+    subjectKind: "custom", subjectId: `s-${T}-old`, dedupeKey: `selected:article:s-${T}-old`,
+    contentAt: new Date(Date.now() - 3600_000), card: {}, wecom: { markdown: "**旧文**" },
   });
   assert.deepEqual(results, []);
   assert.equal(posted.length, 0);
@@ -175,8 +175,8 @@ test("resend posts the stored WeCom markdown", async () => {
   await target(WECOM, "wecom_webhook", "WECOM_PUSH_WEBHOOK_URL");
   config.wecomContentPushEnabled = true;
   await deliverContent({
-    subjectKind: "selected", subjectId: `s-${T}-fail`, dedupeKey: `selected:article:s-${T}-fail`,
-    contentAt: new Date(), card: {}, markdown: "**补发**",
+    subjectKind: "custom", subjectId: `s-${T}-fail`, dedupeKey: `selected:article:s-${T}-fail`,
+    contentAt: new Date(), card: {}, wecom: { markdown: "**补发**" },
   });
   const [row] = await sql<{ id: number }[]>`SELECT id FROM deliveries WHERE target_key = ${WECOM} AND dedupe_key = ${`selected:article:s-${T}-fail`}`;
   await sql`UPDATE deliveries SET status = 'failed' WHERE id = ${row!.id}`;

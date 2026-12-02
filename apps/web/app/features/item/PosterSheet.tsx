@@ -1,32 +1,39 @@
-// Share poster sheet: the server-rendered poster (with a QR code to the article), to save or hand to the
-// system share sheet. Loaded on demand from the article page; slides up on phones, centred on desktop.
+// Share poster: the server-rendered poster (with a QR code to the article), to save or hand to the
+// system share sheet. Loaded on demand from the article page; a bottom sheet on phones, centred above.
 import { useEffect, useState } from "react";
-import { SITE } from "@aihot/industry/site";
-import { Presence } from "../../components/ui/Presence";
-import { IconClose, IconDownload, IconShare } from "../../components/icons";
+import { SITE } from "@aihot/site";
+import { Sheet } from "../../components/ui/Sheet";
+import { IconDownload, IconShare } from "../../components/icons";
+import { ogPath, useLocale, useT } from "../../lib/i18n";
+import { inWeChat } from "./ReaderTools";
 
 export default function PosterSheet({ id, title, open, onClose }: { id: string; title: string; open: boolean; onClose: () => void }) {
-  const src = `/og/posters/${id}.png`;
+  const t = useT();
+  const src = ogPath(`/og/posters/${id}.png`, useLocale());
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [canShareFile, setCanShareFile] = useState(false);
+  // A poster that failed is tried again each time the sheet opens (the image element is mounted anew).
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open && failed) setFailed(false);
+  }
+  // Saving and sharing wait for the poster: before it shows they would hand over a broken file.
+  const ready = loaded && !failed;
+  // WeChat cannot save downloads; there the image is long-pressed.
+  const wechat = inWeChat();
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    window.addEventListener("keydown", onKey);
+    // Opened again after a poster that failed, it tries again.
+    setFailed(false);
     try {
       setCanShareFile(!!navigator.canShare?.({ files: [new File([], "p.png", { type: "image/png" })] }));
     } catch {
       setCanShareFile(false);
     }
-    return () => {
-      document.body.style.overflow = overflow;
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open, onClose]);
+  }, [open]);
 
   async function share() {
     try {
@@ -38,53 +45,45 @@ export default function PosterSheet({ id, title, open, onClose }: { id: string; 
   }
 
   return (
-    <Presence show={open} enter="anim-fade-in" exit="anim-fade-out" duration={220}>
-      <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center">
-        <button type="button" aria-label="关闭" className="absolute inset-0 bg-[rgba(8,14,15,0.55)] backdrop-blur-[3px]" onClick={onClose} />
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="分享海报"
-          className="poster-sheet anim-sheet-in relative flex max-h-[92dvh] w-full flex-col items-center rounded-t-sheet bg-surface px-5 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[0_-12px_40px_rgba(0,0,0,0.18)] sm:w-auto sm:rounded-sheet sm:px-7 sm:pb-6 sm:pt-5"
-        >
-          <span className="mb-3 h-1 w-10 rounded-full bg-line-strong sm:hidden" aria-hidden="true" />
-          <div className="mb-3 flex w-full items-center justify-between">
-            <span className="text-[14px] font-semibold text-ink">分享海报</span>
-            <button type="button" onClick={onClose} className="grid size-8 place-items-center rounded-full text-ink-3 transition-colors hover:bg-bg-sunk hover:text-ink" aria-label="关闭">
-              <IconClose size={16} />
-            </button>
-          </div>
-          <div className="relative aspect-[3/4] w-full max-w-[min(360px,calc((92dvh-190px)*0.75))] overflow-hidden rounded-card border border-line bg-bg-sunk">
-            {!loaded && !failed && <div className="absolute inset-0 animate-pulse bg-[linear-gradient(110deg,transparent_30%,rgba(255,255,255,0.35)_50%,transparent_70%)] bg-[length:200%_100%]" />}
-            {failed ? (
-              <p className="absolute inset-0 grid place-items-center px-6 text-center text-[13px] text-ink-3">海报生成失败，请稍后再试。</p>
-            ) : (
-              <img
-                src={src}
-                alt={`${title} · 分享海报`}
-                className={`size-full object-contain transition-[opacity,transform] duration-[250ms] ${loaded ? "scale-100 opacity-100" : "scale-[0.985] opacity-0"}`}
-                onLoad={() => setLoaded(true)}
-                onError={() => setFailed(true)}
-              />
-            )}
-          </div>
-          <p className="mt-3 text-[12.5px] text-ink-3">长按图片可保存或发送给朋友</p>
+    <Sheet open={open} onClose={onClose} title={t("分享海报", "Share as image")} centered>
+      <div className="flex flex-col items-center px-5 sm:px-7">
+        <div className="relative aspect-[3/4] w-full max-w-[min(360px,calc((88dvh-200px)*0.75))] overflow-hidden rounded-card border border-line bg-bg-sunk">
+          {!loaded && !failed && <div className="skeleton absolute inset-0 rounded-none" />}
+          {failed ? (
+            <p className="absolute inset-0 grid place-items-center px-6 text-center text-ui-label text-ink-3">{t("海报生成失败，请稍后再试。", "Couldn't create the image. Please try again later.")}</p>
+          ) : (
+            <img
+              src={src}
+              alt={t(`${title} · 分享海报`, `${title} · share image`)}
+              className={`size-full object-contain transition-[opacity,scale] duration-(--dur-move) ${loaded ? "scale-100 opacity-100" : "scale-[0.985] opacity-0"}`}
+              onLoad={() => setLoaded(true)}
+              onError={() => setFailed(true)}
+            />
+          )}
+        </div>
+        <p className="mt-3 text-ui-caption-lg text-ink-3">
+          {wechat ? t("长按图片保存或分享", "Long-press the image to save or share it.") : t("长按或右键图片可复制", "Long-press or right-click the image to copy it.")}
+        </p>
+        {(!wechat || canShareFile) && (
           <div className="mt-3 flex w-full max-w-[360px] gap-2">
-            <a
-              href={src}
-              download={`${SITE.mcpPrefix}-${id}.png`}
-              className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full bg-accent text-[13.5px] font-medium text-accent-contrast transition-colors hover:bg-accent-ink"
-            >
-              <IconDownload size={15} /> 保存图片
-            </a>
+            {!wechat && (
+              <a
+                href={ready ? src : undefined}
+                download={`${SITE.mcpPrefix}-${id}.png`}
+                aria-disabled={ready ? undefined : true}
+                className="press inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full bg-accent text-ui-body-sm font-medium text-accent-contrast hover:bg-accent-ink aria-disabled:pointer-events-none aria-disabled:opacity-40 lg:h-10 touch:h-11 sm:text-ui-label-lg"
+              >
+                <IconDownload size={15} />{t(" 保存图片", " Save image")}
+              </a>
+            )}
             {canShareFile && (
-              <button type="button" onClick={share} className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-full border border-line-strong bg-surface text-[13.5px] font-medium text-ink transition-colors hover:border-ink-4">
-                <IconShare size={15} /> 分享
+              <button type="button" onClick={share} disabled={!ready} className="press inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full border border-line-strong bg-surface text-ui-body-sm font-medium text-ink hover:border-ink-4 disabled:pointer-events-none disabled:opacity-40 lg:h-10 touch:h-11 sm:text-ui-label-lg">
+                <IconShare size={15} />{t(" 分享", " Share")}
               </button>
             )}
           </div>
-        </div>
+        )}
       </div>
-    </Presence>
+    </Sheet>
   );
 }

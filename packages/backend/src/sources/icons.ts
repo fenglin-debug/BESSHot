@@ -4,6 +4,8 @@
 import { sql } from "../db.ts";
 import { guardedFetch, DEFAULT_UA } from "../lib/http-fetch.ts";
 import { produceImage } from "../media/images.ts";
+import { stripJinaPrefix } from "../providers/jina.ts";
+import { sourceOwnsPost } from "./account.ts";
 
 const BATCH = 200;
 // A site without an icon rarely grows one; 公众号 misses are mostly WeChat turning the server away for a while.
@@ -19,7 +21,7 @@ async function refreshXAvatars(): Promise<number> {
       SELECT DISTINCT ON (a.source_id) a.source_id, a.x_post->>'avatarUrl' AS avatar
       FROM articles a JOIN sources xs ON xs.id = a.source_id AND xs.kind = 'x_search'
       WHERE a.x_post ? 'avatarUrl'
-        AND lower(xs.name) LIKE '%(@' || lower(a.x_post->>'handle') || ')'
+        AND ${sourceOwnsPost(sql`xs.config`, sql`a.x_post`)}
       ORDER BY a.source_id, a.discovered_at DESC
     ) x
     WHERE s.id = x.source_id AND s.icon_url IS DISTINCT FROM x.avatar
@@ -83,7 +85,7 @@ function homeOf(articleUrls: string[], config: Record<string, unknown>): string 
   for (const o of origins) counts.set(o, (counts.get(o) ?? 0) + 1);
   const [top, n] = [...counts.entries()].sort((a, b) => b[1] - a[1])[0] ?? [null, 0];
   if (top && n >= Math.max(1, origins.length * 0.7)) return top;
-  const configured = String(config.url ?? config.feedUrl ?? "").replace(/^https?:\/\/r\.jina\.ai\//, "");
+  const configured = stripJinaPrefix(String(config.url ?? config.feedUrl ?? ""));
   try {
     return new URL(configured).origin;
   } catch {
@@ -103,9 +105,13 @@ async function findIcon(kind: string, articleUrls: string[], config: Record<stri
     return null;
   }
   const home = homeOf(articleUrls, config);
-  if (!home) return null;
+  return home ? siteIcon(home) : null;
+}
+
+/** The best icon a site's home page declares that the image proxy can show (warming its cache), else null. */
+export async function siteIcon(home: string): Promise<string | null> {
   const p = await page(home);
-  return firstUsable(p ? iconCandidates(p.html, p.url) : [`${home}/favicon.ico`]);
+  return firstUsable(p ? iconCandidates(p.html, p.url) : [new URL("/favicon.ico", home).toString()]);
 }
 
 /** Sites and 公众号 without an icon: a batch per run, looking again after RETRY_DAYS (公众号: MP_RETRY_DAYS). */

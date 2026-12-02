@@ -1,7 +1,10 @@
 // JSON sources: plain JSON APIs, JSON embedded in HTML (script tags, window variables).
 import { credential } from "../config.ts";
-import { guardedFetch } from "../lib/http-fetch.ts";
+import { languageHeaders, requireOk } from "../lib/http-fetch.ts";
+import { JINA_PREFIX, jinaRead } from "../providers/jina.ts";
+import { fetchConditionalListing, fetchListing, type ListingRead, type ListingValidator } from "./listing-fetch.ts";
 import { collapseWhitespace, stripTags } from "../lib/text.ts";
+import { readPublicationDate, type PublicationDate } from "./dates.ts";
 import { FetchError, type Candidate, type SourceRow } from "./types.ts";
 
 export function getPath(obj: unknown, path: string): unknown {
@@ -39,18 +42,21 @@ export function renderTemplate(template: string, item: unknown): string | null {
   return missing ? null : out;
 }
 
-function toDate(v: unknown, unit: string | undefined): Date | null {
-  if (v === null || v === undefined || v === "") return null;
-  if (unit === "epoch_ms") return new Date(Number(v));
-  if (unit === "epoch_s") return new Date(Number(v) * 1000);
-  // 20260922: a calendar day at UTC midnight (some list APIs give dates as yyyymmdd).
-  if (unit === "yyyymmdd") {
-    const m = /^(\d{4})(\d{2})(\d{2})$/.exec(String(v).trim());
-    const d = m ? new Date(`${m[1]}-${m[2]}-${m[3]}T00:00:00Z`) : null;
-    return d && Number.isFinite(d.getTime()) && d.toISOString().startsWith(`${m![1]}-${m![2]}-${m![3]}`) ? d : null;
+/** Calendar days and exact epoch/ISO times preserve the source's stated precision. */
+export function toDate(v: unknown, unit: string | undefined, utcOffset: string | undefined): PublicationDate {
+  const unknown = { publishedAt: null, publicationTime: null };
+  if (v === null || v === undefined || v === "") return unknown;
+  let text: string;
+  try { text = String(v).trim(); } catch { return unknown; }
+  if (unit === "epoch_ms" || unit === "epoch_s") {
+    const date = new Date(Number(text) * (unit === "epoch_s" ? 1000 : 1));
+    return Number.isFinite(date.getTime()) ? { publishedAt: date, publicationTime: date.toISOString() } : unknown;
   }
-  const t = Date.parse(String(v));
-  return Number.isFinite(t) ? new Date(t) : null;
+  if (unit === "yyyymmdd") {
+    const m = /^(\d{4})(\d{2})(\d{2})$/.exec(text);
+    return m ? readPublicationDate(`${m[1]}-${m[2]}-${m[3]}`, utcOffset) : unknown;
+  }
+  return readPublicationDate(text, utcOffset);
 }
 
 function findKey(obj: unknown, key: string, depth = 0): unknown {
@@ -66,6 +72,27 @@ function findKey(obj: unknown, key: string, depth = 0): unknown {
   return undefined;
 }
 
+/** Where the object or array literal starting at `start` ends (exclusive), skipping brackets inside strings; -1 when it does not. */
+function literalEnd(text: string, start: number): number {
+  let depth = 0, inStr: string | null = null, esc = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === "\\") esc = true;
+      else if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") inStr = ch;
+    else if (ch === "{" || ch === "[") depth++;
+    else if (ch === "}" || ch === "]") {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+  }
+  return -1;
+}
+
 function embeddedJson(html: string, source: SourceRow): unknown {
   const mode = source.config.mode;
   if (mode === "html_window_var") {
@@ -74,23 +101,8 @@ function embeddedJson(html: string, source: SourceRow): unknown {
     const m = re.exec(html);
     if (!m) throw new FetchError(`window.${name} not found`);
     const start = m.index + m[0].length;
-    // Balanced-brace scan to find the object literal's end.
-    let depth = 0, inStr: string | null = null, esc = false;
-    for (let i = start; i < html.length; i++) {
-      const ch = html[i]!;
-      if (inStr) {
-        if (esc) esc = false;
-        else if (ch === "\\") esc = true;
-        else if (ch === inStr) inStr = null;
-        continue;
-      }
-      if (ch === '"' || ch === "'") inStr = ch;
-      else if (ch === "{" || ch === "[") depth++;
-      else if (ch === "}" || ch === "]") {
-        depth--;
-        if (depth === 0) return JSON.parse(html.slice(start, i + 1));
-      }
-    }
+    const end = literalEnd(html, start);
+    if (end > 0) return JSON.parse(html.slice(start, end));
     throw new FetchError(`window.${name} not terminated`);
   }
   // html_json_key: scan JSON script blocks (e.g. __NEXT_DATA__) for the key.
@@ -113,13 +125,11 @@ function embeddedJson(html: string, source: SourceRow): unknown {
     if (flight) {
       try {
         const decoded = JSON.parse(`"${flight[1]}"`) as string;
-        const idx = decoded.indexOf(`"${key}"`);
-        if (idx >= 0) {
-          const objStart = decoded.lastIndexOf("{", idx);
-          const parsed = JSON.parse(decoded.slice(objStart, decoded.indexOf("]", idx) + 1) + "}");
-          const found = findKey(parsed, key);
-          if (found) return { [key]: found };
-        }
+        // The key's own array, up to its matching bracket: its items may hold arrays of their own.
+        const at = new RegExp(`"${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"\\s*:\\s*\\[`).exec(decoded);
+        const start = at ? at.index + at[0].length - 1 : -1;
+        const end = start < 0 ? -1 : literalEnd(decoded, start);
+        if (end > 0) return { [key]: JSON.parse(decoded.slice(start, end)) };
       } catch {
         // keep scanning
       }
@@ -128,51 +138,113 @@ function embeddedJson(html: string, source: SourceRow): unknown {
   throw new FetchError(`embedded key ${key} not found`);
 }
 
-export async function fetchJsonList(source: SourceRow): Promise<Candidate[]> {
+/** The keys an operator needs at the layer where a path stopped. */
+function keyList(obj: unknown): string {
+  return Object.keys(obj as object).slice(0, 8).join(", ") || "none";
+}
+
+/** The deepest layer a path still reached: a wrong path and a field the upstream moved differ exactly here. */
+function stoppedAt(data: unknown, path: string): string {
+  let cur: unknown = data;
+  let at = "(root)";
+  for (const seg of path.split(".")) {
+    if (cur === null || typeof cur !== "object") break;
+    const next = Array.isArray(cur) && /^\d+$/.test(seg) ? cur[Number(seg)] : (cur as Record<string, unknown>)[seg];
+    if (next === undefined) return `${at} (keys: ${keyList(cur)})`;
+    cur = next;
+    at = at === "(root)" ? seg : `${at}.${seg}`;
+  }
+  // A layer that is null or a scalar has no keys to list: failure envelopes often answer "data": null.
+  return cur !== null && typeof cur === "object" ? `${at} (keys: ${keyList(cur)})` : `${at} (${cur === null ? "null" : `a ${typeof cur}`})`;
+}
+
+/** Failure envelopes answer 200 with the reason in a string field; a body without one still shows its keys. */
+function upstreamReason(data: unknown): string | null {
+  if (!data || typeof data !== "object") return null;
+  for (const key of ["message", "msg", "error"]) {
+    const v = (data as Record<string, unknown>)[key];
+    if (typeof v === "string" && v.trim()) return collapseWhitespace(v).slice(0, 120);
+  }
+  return null;
+}
+
+/** What an items path found instead of an array, where it stopped, and what the API itself said. */
+function notAnArray(data: unknown, items: unknown, path: string | undefined): string {
+  const found = items === undefined ? `nothing at ${stoppedAt(data, path ?? "")}`
+    : items === null ? "null"
+    : typeof items === "object" ? `an object with keys ${keyList(items)}`
+    : `a ${typeof items}`;
+  const reason = upstreamReason(data);
+  return `items path ${path ?? "(root)"} did not resolve to an array: found ${found}${reason ? `; upstream said: ${reason}` : ""}`;
+}
+
+export async function readJsonList(source: SourceRow, opts: { force?: boolean } = {}): Promise<ListingRead> {
   const c = source.config;
   const url = String(c.url ?? "");
-  const headers: Record<string, string> = { accept: "application/json, text/html;q=0.9", ...(c.headers ?? {}) };
+  const headers: Record<string, string> = { accept: "application/json, text/html;q=0.9", ...languageHeaders(c.acceptLanguage), ...(c.headers ?? {}) };
   if (/^https:\/\/api\.github\.com\//.test(url)) {
     const token = credential("collectors", "GITHUB_TOKEN");
     if (token) headers.authorization = `Bearer ${token}`;
   }
-  const res = await guardedFetch(url, {
-    method: c.method ?? "GET",
-    headers: c.bodyJson ? { ...headers, "content-type": "application/json" } : headers,
-    body: c.bodyJson ? JSON.stringify(c.bodyJson) : undefined,
-    timeoutMs: 25_000,
-  });
-  if (res.status !== 200) throw new FetchError(`HTTP ${res.status}`, res.status);
+  const embedded = c.mode === "html_json_key" || c.mode === "html_window_var";
+  const method = String(c.method ?? "GET").toUpperCase();
+  let text: string;
+  let validator: ListingValidator | null = null;
+  // A page that blocks our addresses can be read through Jina's rendered HTML, which keeps its scripts.
+  if (embedded && url.startsWith(JINA_PREFIX)) {
+    text = (await jinaRead(url.slice(JINA_PREFIX.length), { purpose: "source_listing", subject: `source:${source.id}`, format: "html", perRead: true })).markdown;
+  } else if (!url.startsWith(JINA_PREFIX) && method === "GET" && !c.bodyJson) {
+    const cond = await fetchConditionalListing(url, source, headers, {
+      force: opts.force,
+      cursorKey: "listing",
+      redirectPolicy: "same-origin",
+      method,
+      timeoutMs: 25_000,
+    });
+    validator = cond.validator;
+    if (cond.notModified) return { candidates: [], validator, notModified: true };
+    text = requireOk(cond.res).text();
+  } else {
+    text = requireOk(await fetchListing(url, {
+      redirectPolicy: "same-origin",
+      method: c.method ?? "GET",
+      headers: c.bodyJson ? { ...headers, "content-type": "application/json" } : headers,
+      body: c.bodyJson ? JSON.stringify(c.bodyJson) : undefined,
+      timeoutMs: 25_000,
+    })).text();
+  }
   let data: unknown;
-  if (c.mode === "html_json_key" || c.mode === "html_window_var") data = embeddedJson(res.text(), source);
+  if (embedded) data = embeddedJson(text, source);
   else {
     try {
-      data = JSON.parse(res.text());
+      data = JSON.parse(text);
     } catch {
       throw new FetchError("response is not JSON");
     }
   }
-  let items = c.itemsPath ? getPath(data, c.itemsPath) : c.jsonKey ? getPath(data, c.jsonKey) : data;
+  const itemsPath = c.itemsPath || c.jsonKey || undefined;
+  let items = itemsPath ? getPath(data, itemsPath) : data;
   if (c.itemsObjectValues && items && typeof items === "object" && !Array.isArray(items)) items = Object.values(items);
-  if (!Array.isArray(items)) throw new FetchError("items path did not resolve to an array");
+  if (!Array.isArray(items)) throw new FetchError(notAnArray(data, items, itemsPath));
 
   const out: Candidate[] = [];
   for (const item of items) {
     if (c.requireBoolean && getPath(item, c.requireBoolean.path) !== c.requireBoolean.equals) continue;
     if (c.minNumeric && !(Number(getPath(item, c.minNumeric.path)) >= Number(c.minNumeric.min))) continue;
     const title = firstString(item, c.titlePaths);
-    const url = (c.urlTemplate && renderTemplate(c.urlTemplate, item)) || (c.urlTemplateFallback && renderTemplate(c.urlTemplateFallback, item));
+    const linkedUrl = c.urlTemplate && renderTemplate(c.urlTemplate, item);
+    const url = linkedUrl || (c.urlTemplateFallback && renderTemplate(c.urlTemplateFallback, item));
     if (!title || !url) continue;
     const externalId = c.externalIdPath ? getPath(item, c.externalIdPath) : null;
     const summary = firstString(item, c.summaryPaths);
-    const raw = item && typeof item === "object" ? { ...(item as Record<string, unknown>) } : { value: item };
-    for (const k of c.rawDropKeys ?? []) delete (raw as Record<string, unknown>)[k];
-    const summaryIsBody = c.summaryIsBody === true && !!summary;
+    const summaryIsBody = !c.detail?.bodyUrlSuffix && c.summaryIsBody === true && !!summary;
+    const date = toDate(getPath(item, c.publishedAtPath), c.publishedAtUnit, c.publishedAtUtcOffset);
     out.push({
       url,
       title: collapseWhitespace(stripTags(title)),
       author: firstString(item, c.authorPaths),
-      publishedAt: toDate(getPath(item, c.publishedAtPath), c.publishedAtUnit),
+      ...date,
+      ...(!linkedUrl && c.publishedAtForFallbackUrl === true && date.publishedAt ? { listingDatesOriginal: true } : {}),
       excerpt: summary ? collapseWhitespace(stripTags(summary)).slice(0, 2000) : null,
       bodyText: summaryIsBody ? stripTags(summary!) : null,
       bodyStatus: summaryIsBody ? "ok" : "pending",
@@ -180,5 +252,9 @@ export async function fetchJsonList(source: SourceRow): Promise<Candidate[]> {
     });
   }
   if (items.length > 0 && out.length === 0 && !c.requireBoolean && !c.minNumeric) throw new FetchError("no items mapped (check title/url paths)");
-  return out;
+  return { candidates: out, validator, notModified: false };
+}
+
+export async function fetchJsonList(source: SourceRow): Promise<Candidate[]> {
+  return (await readJsonList(source, { force: true })).candidates;
 }

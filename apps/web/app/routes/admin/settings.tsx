@@ -1,20 +1,16 @@
-import { SITE } from "@aihot/industry/site";
+import { ABOUT, ADMIN, SITE } from "@aihot/site";
 import { useRef, useState } from "react";
 import type { Route } from "./+types/settings";
+import type { AdminSettings } from "@aihot/contracts/admin";
 import { adminGet } from "../../lib/admin.server";
 import { useAdminAction } from "../../features/admin/action";
 import { bj, num } from "../../features/admin/format";
 import { AdminPage, Badge, Button, Card, DataTable, Input, ReasonDialog } from "../../features/admin/ui";
 import { toast } from "../../features/admin/toast";
 
-interface Settings {
-  contact: { wechatQr: string; feishuQr: string };
-  targets: Array<{ key: string; purpose: string; kind: string; enabled: boolean; enabled_at: string | null; config_ref: string | null; note: string | null; deliveries_7d: number; last_sent_at: string | null }>;
-  budgets: Array<{ service: string; per_minute: number; per_hour: number; per_day: number; note: string | null; updated_at: string; used_day: number; used_hour: number }>;
-}
 
 export async function loader({ request }: Route.LoaderArgs) {
-  return adminGet<Settings>(request, "/api/admin/settings");
+  return adminGet<AdminSettings>(request, "/api/admin/settings");
 }
 
 export const meta: Route.MetaFunction = () => [{ title: `设置 · ${SITE.name} 后台` }];
@@ -24,14 +20,10 @@ function QrSlot({ slot, label, src }: { slot: "wechatQr" | "feishuQr"; label: st
   const input = useRef<HTMLInputElement>(null);
   return (
     <div className="flex items-center gap-4">
-      {src ? (
-        <img src={src} alt={label} className="size-28 rounded-card bg-white object-contain p-1.5 ring-1 ring-line" />
-      ) : (
-        <div className="size-28 rounded-card bg-bg-sunk ring-1 ring-line" />
-      )}
+      {src ? <img src={src} alt={label} className="size-28 rounded-card bg-white object-contain p-1.5 ring-1 ring-line" /> : <div className="flex size-28 shrink-0 items-center justify-center rounded-card bg-surface text-sm text-ink-4 ring-1 ring-line">未设置</div>}
       <div>
-        <div className="text-[14px] font-medium text-ink">{label}</div>
-        <div className="mt-0.5 break-all font-mono text-[11.5px] text-ink-4">{src}</div>
+        <div className="text-ui-body-sm font-medium text-ink">{label}</div>
+        <div className="mt-0.5 break-all font-mono text-ui-caption-md text-ink-4">{src}</div>
         <input
           ref={input}
           type="file"
@@ -57,14 +49,14 @@ function QrSlot({ slot, label, src }: { slot: "wechatQr" | "feishuQr"; label: st
   );
 }
 
-function BudgetRow({ b }: { b: Settings["budgets"][number] }) {
+function BudgetRow({ b }: { b: AdminSettings["budgets"][number] }) {
   const { run, pending } = useAdminAction();
   const [v, setV] = useState({ perMinute: b.per_minute, perHour: b.per_hour, perDay: b.per_day });
   const [open, setOpen] = useState(false);
   const changed = v.perMinute !== b.per_minute || v.perHour !== b.per_hour || v.perDay !== b.per_day;
   return (
     <tr className="border-b border-line/70 last:border-0">
-      <td className="px-3 py-2 font-mono text-[12.5px]">{b.service}</td>
+      <td className="px-3 py-2 font-mono text-ui-caption-lg">{b.service}</td>
       {(["perMinute", "perHour", "perDay"] as const).map((k) => (
         <td key={k} className="px-3 py-2">
           <Input type="number" min={0} className="!w-24 !py-1 text-right" value={v[k]} onChange={(e) => setV({ ...v, [k]: Number(e.target.value) })} />
@@ -76,7 +68,7 @@ function BudgetRow({ b }: { b: Settings["budgets"][number] }) {
         <ReasonDialog
           open={open}
           title={`调整 ${b.service} 的请求上限`}
-          description="上限是付费请求的熔断：超过后请求暂停并按窗口重试。填 0 表示立即停用这个服务。"
+          description={`上限是付费请求的熔断：超过后请求暂停并按窗口重试。填 0 表示立即停用这个服务。${ADMIN?.budgetNote ?? ""}`}
           confirmLabel="保存"
           busy={pending === "budget"}
           onClose={() => setOpen(false)}
@@ -87,7 +79,7 @@ function BudgetRow({ b }: { b: Settings["budgets"][number] }) {
   );
 }
 
-function TargetToggle({ t }: { t: Settings["targets"][number] }) {
+function TargetToggle({ t }: { t: AdminSettings["targets"][number] }) {
   const { run, pending } = useAdminAction();
   const [open, setOpen] = useState(false);
   return (
@@ -114,7 +106,7 @@ export default function SettingsAdmin({ loaderData: s }: Route.ComponentProps) {
         <Card title="关于页二维码">
           <div className="space-y-5">
             <QrSlot slot="wechatQr" label="微信公众号二维码" src={s.contact.wechatQr} />
-            <QrSlot slot="feishuQr" label="企业微信二维码" src={s.contact.feishuQr} />
+            <QrSlot slot="feishuQr" label={`${ABOUT.maker?.feishu?.kind ?? "飞书群"}二维码`} src={s.contact.feishuQr} />
           </div>
         </Card>
         <Card title="通知目的地" pad={false}>
@@ -122,7 +114,7 @@ export default function SettingsAdmin({ loaderData: s }: Route.ComponentProps) {
             rows={s.targets}
             rowKey={(t) => t.key}
             columns={[
-              { key: "k", label: "目的地", render: (t) => <div><div className="font-medium text-ink">{t.note ?? t.key}</div><div className="font-mono text-[11.5px] text-ink-4">{t.key} · {t.config_ref}</div></div> },
+              { key: "k", label: "目的地", render: (t) => <div><div className="font-medium text-ink">{t.note ?? t.key}</div><div className="font-mono text-ui-caption-md text-ink-4">{t.key} · {t.config_ref}</div></div> },
               { key: "e", label: "状态", render: (t) => (t.enabled ? <Badge tone="ok">启用于 {bj(t.enabled_at)}</Badge> : <Badge>停用</Badge>) },
               { key: "d", label: "7 天投递", align: "right", render: (t) => num(t.deliveries_7d) },
               { key: "a", label: "", align: "right", render: (t) => <TargetToggle t={t} /> },
@@ -132,9 +124,9 @@ export default function SettingsAdmin({ loaderData: s }: Route.ComponentProps) {
       </div>
       <Card className="mt-5" title="付费请求上限" right={<span>已用：近 1 小时 / 近 24 小时</span>} pad={false}>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] text-[13px]">
+          <table className="w-full min-w-[640px] text-ui-label">
             <thead>
-              <tr className="border-b border-line text-left text-[12px] text-ink-3">
+              <tr className="border-b border-line text-left text-ui-caption text-ink-3">
                 <th className="px-3 py-2 font-medium">服务</th>
                 <th className="px-3 py-2 font-medium">每分钟</th>
                 <th className="px-3 py-2 font-medium">每小时</th>

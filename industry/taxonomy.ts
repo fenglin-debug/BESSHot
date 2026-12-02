@@ -4,17 +4,32 @@
 
 /**
  * 网页上的类别（筛选栏、卡片角标、RSS 分类订阅）。key 是网址和接口里的身份，上线后不要改。
- * section 是日报里的分节标题（几个类别可以共用一节，按这里的顺序排）；guide 告诉模型怎么归类。
+ * section 是日报里的分节标题（几个类别可以共用一节，按这里的顺序排）；guide 告诉结构抽取模型这一类收什么、
+ * 和相邻类别的边界在哪（总的归类原则写在 prompts/structure.md 里）。
  * 没归上类的资料在日报里放进第一个 key 为 industry 的类别所在的节（没有就放最后一节）。
+ * tagColor 是飞书推送卡片里跟在标题后面的这一类小标签的颜色（飞书 text_tag 的颜色名）。
+ * feedLabel 是分类 RSS 标题里的名字（不写就用 label）。公开接口、RSS 和 MCP 里要把一类并进另一类发布，写在站点设置里（site/site.ts 的 PUBLIC_CATEGORIES）。
  */
 export const CATEGORIES = [
-  { key: "policy", label: "政策监管", section: "政策与监管", guide: "储能相关法规、税收与补贴、并网规则、市场设计、监管处罚与政策解读" },
-  { key: "tenders", label: "招标采购", section: "招标与拍卖", guide: "政府或单一买方招标、资格预审、拍卖出清价、容量市场、授标结果" },
-  { key: "projects", label: "项目进展", section: "项目与并网", guide: "项目公告、开发许可、融资关闭、FID、开工、并网投运、扩建" },
-  { key: "supply-chain", label: "产业链", section: "供应链与价格", guide: "电芯、PCS、系统集成、矿产价格、产能、大额供货协议、关税与合规" },
-  { key: "market", label: "市场融资", section: "市场与客户", guide: "装机数据、融资并购、IPP/开发商动态、数据中心共址、客户采购信号" },
-  { key: "tech", label: "技术产品", section: "技术与产品", guide: "新产品、长时储能技术、并网技术、安全标准、产品发布与评测" },
-] as const;
+  { key: "policy", tagColor: "indigo", label: "政策监管", feedLabel: "储能政策", section: "政策与监管", guide: "储能相关法规、税收与补贴、并网规则、市场设计、监管处罚与政策解读" },
+  { key: "tenders", tagColor: "turquoise", label: "招标采购", feedLabel: "储能招标", section: "招标与拍卖", guide: "政府或单一买方招标、资格预审、拍卖出清价、容量市场、授标结果" },
+  { key: "projects", tagColor: "orange", label: "项目进展", feedLabel: "储能项目", section: "项目与并网", guide: "项目公告、开发许可、融资关闭、FID、开工、并网投运、扩建" },
+  { key: "supply-chain", tagColor: "violet", label: "产业链", feedLabel: "储能产业链", section: "供应链与价格", guide: "电芯、PCS、系统集成、矿产价格、产能、大额供货协议、关税与合规" },
+  { key: "market", tagColor: "green", label: "市场融资", feedLabel: "市场融资", section: "市场与客户", guide: "装机数据、融资并购、IPP/开发商动态、数据中心共址、客户采购信号" },
+  { key: "tech", tagColor: "purple", label: "技术产品", feedLabel: "技术产品", section: "技术与产品", guide: "新产品、长时储能技术、并网技术、安全标准、产品发布与评测" },
+] as const satisfies ReadonlyArray<{ key: string; tagColor: string; label: string; feedLabel?: string; section: string; guide: string; commentary?: true }>;
+
+/**
+ * 这个行业最受关注的一类发布：日报报头的“N 个新产品”、改分类后修订已出的报告都按它数。
+ * category 是类别，tag 是标签，两者都对上才算；unit 接在数字后面。
+ */
+export const RELEASE: { category: string; tag: string; unit: string } | null = { category: "tech", tag: "技术产品", unit: "个新产品" };
+
+/** 周报月报的总述可以直接写、不必在报道里找到出处的行业通用词（小写）。站名会自动算进去。 */
+export const PLAIN_TERMS: readonly string[] = [
+  "bess", "ess", "pcs", "ems", "lfp", "nmc", "ldes", "mw", "mwh", "gw", "gwh", "kwh",
+  "fid", "cod", "ppa", "epc", "ipp", "tso", "dso", "iso", "rto", "itc", "feoc", "cis", "macse", "ac", "dc",
+];
 
 /**
  * 内容理解一步给每篇资料判的“内容类型”（写在 prompts/content-understanding.md 里，改了类型要同步改那份提示词）。
@@ -51,36 +66,31 @@ export const TAG_SYNONYMS: Readonly<Record<string, string>> = {
   开源: "技术产品",
 };
 
-/** 模型漏了分类标签时，按内容类型补一个。 */
-export const CATEGORY_BY_ITEM_TYPE: Readonly<Record<string, string>> = {
-  policy_update: "政策监管",
-  tender_award: "招标采购",
-  project_milestone: "项目进展",
-  supply_chain: "产业链",
-  market_finance: "市场融资",
-  product_tech: "技术产品",
-  opinion_analysis: "观点分析",
-};
+/** 网页前端展示的标签名：把内部斜杠写法换成自然短词，null 表示不对读者展示（存储、接口与后台仍保留原标签）。 */
+export const TAG_DISPLAY: Readonly<Record<string, string | null>> = {};
 
 // ── 公司与主体 ──────────────────────────────────────────────────────────────────────────
 
-/** 公司主题：id → 显示名、卡片上显示的标签（null 表示只用 entity:<id> 归类）、别名。 */
-export const ENTITIES: Record<string, { name: string; displayTag: string | null; aliases: string[] }> = {
-  catl: { name: "CATL 宁德时代", displayTag: "CATL", aliases: ["CATL", "宁德时代"] },
-  byd: { name: "BYD 比亚迪", displayTag: "BYD", aliases: ["BYD", "比亚迪"] },
-  sungrow: { name: "Sungrow 阳光电源", displayTag: "Sungrow", aliases: ["Sungrow", "阳光电源"] },
-  fluence: { name: "Fluence", displayTag: "Fluence", aliases: ["Fluence"] },
-  tesla: { name: "Tesla", displayTag: "Tesla", aliases: ["Tesla", "Megapack"] },
-  hithium: { name: "Hithium 海辰", displayTag: "Hithium", aliases: ["Hithium", "海辰"] },
-  eve: { name: "EVE Energy 亿纬", displayTag: "EVE", aliases: ["EVE", "亿纬", "Eve Energy"] },
-  acwa: { name: "ACWA Power", displayTag: "ACWA Power", aliases: ["ACWA Power", "ACWA"] },
-  masdar: { name: "Masdar", displayTag: "Masdar", aliases: ["Masdar"] },
-  nyserda: { name: "NYSERDA", displayTag: "NYSERDA", aliases: ["NYSERDA"] },
-  terna: { name: "Terna", displayTag: "Terna", aliases: ["Terna", "MACSE"] },
-  aemo: { name: "AEMO", displayTag: "AEMO", aliases: ["AEMO"] },
-  sppc: { name: "SPPC", displayTag: null, aliases: ["SPPC", "Saudi Power Procurement"] },
-  ewec: { name: "EWEC", displayTag: null, aliases: ["EWEC"] },
-  neso: { name: "NESO", displayTag: null, aliases: ["NESO", "National Energy System Operator"] },
+/**
+ * 公司主题：id → 显示名、卡片上显示的标签（null 表示只用 entity:<id> 归类）、别名。
+ * aliases 给结构抽取模型看；orgNames 是这家公司发消息时开头用的组织名，otherNames 是其他称呼。
+ */
+export const ENTITIES: Record<string, { name: string; displayTag: string | null; aliases: string[]; orgNames?: string[]; otherNames?: string[] }> = {
+  catl: { name: "CATL 宁德时代", displayTag: "CATL", aliases: ["CATL", "宁德时代"], orgNames: ["宁德时代", "CATL"] },
+  byd: { name: "BYD 比亚迪", displayTag: "BYD", aliases: ["BYD", "比亚迪"], orgNames: ["比亚迪", "BYD"] },
+  sungrow: { name: "Sungrow 阳光电源", displayTag: "Sungrow", aliases: ["Sungrow", "阳光电源"], orgNames: ["阳光电源", "Sungrow"] },
+  fluence: { name: "Fluence", displayTag: "Fluence", aliases: ["Fluence"], orgNames: ["Fluence"] },
+  tesla: { name: "Tesla", displayTag: "Tesla", aliases: ["Tesla", "Megapack"], orgNames: ["Tesla", "特斯拉"] },
+  hithium: { name: "Hithium 海辰", displayTag: "Hithium", aliases: ["Hithium", "海辰"], orgNames: ["海辰储能", "Hithium"] },
+  eve: { name: "EVE Energy 亿纬", displayTag: "EVE", aliases: ["EVE", "亿纬", "Eve Energy"], orgNames: ["亿纬锂能", "EVE Energy", "EVE"] },
+  acwa: { name: "ACWA Power", displayTag: "ACWA Power", aliases: ["ACWA Power", "ACWA"], orgNames: ["ACWA Power"] },
+  masdar: { name: "Masdar", displayTag: "Masdar", aliases: ["Masdar"], orgNames: ["Masdar"] },
+  nyserda: { name: "NYSERDA", displayTag: "NYSERDA", aliases: ["NYSERDA"], orgNames: ["NYSERDA"] },
+  terna: { name: "Terna", displayTag: "Terna", aliases: ["Terna", "MACSE"], orgNames: ["Terna"] },
+  aemo: { name: "AEMO", displayTag: "AEMO", aliases: ["AEMO"], orgNames: ["AEMO"] },
+  sppc: { name: "SPPC", displayTag: null, aliases: ["SPPC", "Saudi Power Procurement"], orgNames: ["SPPC", "Saudi Power Procurement Company"] },
+  ewec: { name: "EWEC", displayTag: null, aliases: ["EWEC"], orgNames: ["EWEC"] },
+  neso: { name: "NESO", displayTag: null, aliases: ["NESO", "National Energy System Operator"], orgNames: ["NESO", "National Energy System Operator"] },
 };
 
 /**
@@ -111,6 +121,7 @@ export const PUBLISHER_DOMAINS: ReadonlyArray<{ entityId: string; domains: reado
   { entityId: "terna", domains: ["terna.it"] },
   { entityId: "aemo", domains: ["aemo.com.au"] },
   { entityId: "ewec", domains: ["ewec.ae"] },
+  { entityId: "neso", domains: ["neso.energy"] },
 ];
 
 /** 原文里的这些写法也算提到了对应公司。 */

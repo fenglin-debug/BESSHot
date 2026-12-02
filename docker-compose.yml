@@ -4,12 +4,12 @@
 # web is not a backend. It gets only the variables listed on that service, no data volume, and it
 # is not on the database network. Port 3000 is published on the host loopback (WEB_PUBLISH overrides
 # the whole mapping, for example 3000:3000). Caddy reaches web by name on the edge network.
-name: aihot
+name: besshot
 
 # Image only. Do not put env_file, secrets or volumes here: web merges this anchor.
 x-image: &image
   build: .
-  image: aihot-app
+  image: besshot-app
   restart: unless-stopped
 
 x-backend: &backend
@@ -20,7 +20,8 @@ x-backend: &backend
     DATABASE_URL: postgres://aihot:${POSTGRES_PASSWORD:-aihot}@db:5432/aihot
     AIHOT_DATA_DIR: /data
     API_BASE_URL: http://api:3001
-    LOCAL_ROUTER_URL: http://web:3000
+    # No proxy in front limits pushes to /api/ingest/items: the api does (per client and minute; 0 turns it off).
+    INGEST_RATE_LIMIT: ${INGEST_RATE_LIMIT:-10}
   volumes:
     - data:/data
   networks:
@@ -47,7 +48,7 @@ services:
       timeout: 5s
       retries: 30
 
-  # Applies the database migrations and seeds the topics and demo sources, then exits.
+  # Applies the database migrations and seeds the demo sources, then exits.
   # Also on the app network so the smoke check can call http://web:3000 from this image.
   setup:
     <<: *backend
@@ -74,9 +75,9 @@ services:
   worker:
     <<: *backend
     command: ["node", "apps/worker/src/main.ts"]
-    # On stop the worker lets a paid call in flight finish (STOP_TIMEOUT_MS, 195 s); Docker's default
-    # 10 s would kill it mid-call and leave "outcome unknown" receipts that are paid for again.
-    stop_grace_period: 210s
+    # Let the worker drain backups and paid calls (STOP_TIMEOUT_MS, 470 s), then close its database.
+    # Docker sends SIGTERM to the worker first; after this window it kills the remaining processes.
+    stop_grace_period: 515s
     networks:
       - data
       - app
@@ -87,13 +88,15 @@ services:
   web:
     <<: *image
     command: ["node", "apps/web/server.ts"]
+    # SSR reads the API over HTTP; backend credentials and stored files stay in api/worker.
     environment:
       NODE_ENV: production
       API_BASE_URL: http://api:3001
       SITE_URL: ${SITE_URL:-http://localhost:3000}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      AIHOT_RELEASE: ${AIHOT_RELEASE:-}
       WEB_HOST: 0.0.0.0
       WEB_PORT: "3000"
-      TRUST_PROXY: ${TRUST_PROXY:-false}
     ports:
       - "${WEB_PUBLISH:-127.0.0.1:3000:3000}"
     networks:

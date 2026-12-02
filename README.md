@@ -31,14 +31,15 @@ docker compose up -d --build
 
 ## 文案和信源在哪
 
-要改的东西几乎都在 [`industry/`](industry/)：
+站点文案与品牌在 [`site/`](site/)，储能行业配置与信源在 [`industry/`](industry/)：
 
 | 文件 | 改什么 |
 |---|---|
-| `site.ts` | 站名、首页文案、关于页 |
-| `taxonomy.ts`、`topics.json` | 分类、标签、主题 |
-| `sources.json` | 首次启动时导入的信源 |
-| `prompts/` | 什么算重要、什么算噪声，以及中文标题和摘要怎么写 |
+| `site/site.ts` | 站名、首页文案、关于页、出刊时间、SEO 标题 |
+| `site/brand/`、`site/pages/`、`site/changelog.json` | 图标与 Logo、关于页二维码、条款隐私、更新日志 |
+| `industry/taxonomy.ts`、`industry/topics.json` | 分类、标签、主题 |
+| `industry/sources.json` | 首次启动时导入的信源 |
+| `industry/prompts/` | 什么算重要、什么算噪声，以及中文标题、摘要和结构化抽取 |
 
 评分标准和门槛见 [精选与校准](docs/selection.md)。信源怎么配见 [信源](docs/sources.md)。
 
