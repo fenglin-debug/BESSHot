@@ -94,6 +94,31 @@ test("Jina card links become posts with their own titles", () => {
   ]);
 });
 
+test("NESO's news block is the list, not the rest of the page", () => {
+  const card = (href: string, title: string, date: string) =>
+    `<article class="node node--type-article"><a href="${href}" rel="bookmark" class="article-link">` +
+    `<h3 class="h4 article-title"> ${title} </h3><p class="published-read"> ${date}\n        - 3\n minute read</p></a></article>`;
+  const html =
+    `<a href="/news/featured-explainer">Featured explainer that is not the news list</a>` +
+    `<div id="block-views-block-news-block-1"><h2>All NESO news</h2>` +
+    card("/news/balancing-costs", "Why have we seen more electricity notices", "30 Nov 2026") +
+    card("/news/gas-supplies", "Long term mitigations key to managing risk", "18 Nov 2026") +
+    `</div>`;
+  const out = fromHtml(html, "https://www.neso.energy/news", source({
+    url: "https://www.neso.energy/news",
+    allowUrlPrefixes: ["https://www.neso.energy/news/"],
+    itemSelector: "#block-views-block-news-block-1 article.node--type-article",
+    linkSelector: "a.article-link[rel='bookmark']",
+    titleSelector: ".article-title",
+    publishedAtRegex: String.raw`class="published-read"[^>]*>\s*(\d{1,2}\s+[A-Za-z]+\s+\d{4})`,
+    publishedAtUtcOffset: "+00:00",
+  }));
+  assert.deepEqual(out, [
+    { url: "https://www.neso.energy/news/balancing-costs", title: "Why have we seen more electricity notices", publishedAt: new Date("2026-11-30T00:00:00.000Z") },
+    { url: "https://www.neso.energy/news/gas-supplies", title: "Long term mitigations key to managing risk", publishedAt: new Date("2026-11-18T00:00:00.000Z") },
+  ]);
+});
+
 test("anchors into the listing page itself are navigation, not posts", () => {
   // mimo.xiaomi.com links its own sections (#paper, #blog, #join): all one address once the fragment goes.
   const html = [

@@ -206,6 +206,292 @@
       "tags": ["官方", "澳大利亚"],
       "site_fulltext": false,
       "syndicate_fulltext": false
+    },
+    {
+      "id": "web-asl",
+      "name": "ASL Tenders",
+      "kind": "web_list",
+      "config": {
+        "url": "https://r.jina.ai/https://asl.org.au/tenders",
+        "parseMode": "markdown",
+        "allowUrlPrefixes": ["https://asl.org.au/tenders/", "https://asl.org.au/news/"],
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "招标", "澳大利亚"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false,
+      "enabled": false
+    },
+    {
+      "id": "web-nyserda",
+      "name": "NYSERDA",
+      "kind": "web_list",
+      "config": {
+        "url": "https://r.jina.ai/https://www.nyserda.ny.gov/About/News",
+        "parseMode": "markdown",
+        "allowUrlPrefixes": ["https://www.nyserda.ny.gov/About/Newsroom/"],
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": "nyserda",
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "招标", "美国"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false,
+      "enabled": false
+    },
+    {
+      "id": "web-terna",
+      "name": "Terna",
+      "kind": "web_list",
+      "config": {
+        "url": "https://r.jina.ai/https://www.terna.it/en/media/press-releases",
+        "parseMode": "markdown",
+        "allowUrlPrefixes": ["https://www.terna.it/en/media/press-releases/detail/"],
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": "terna",
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "招标", "欧洲"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false,
+      "enabled": false
+    },
+    {
+      "id": "web-ewec",
+      "name": "EWEC",
+      "kind": "web_list",
+      "config": {
+        "url": "https://ewec.ae/media-releases",
+        "allowUrlPrefixes": ["https://ewec.ae/blog/"],
+        "itemSelector": "div.media-releases-mainbox > div.row",
+        "linkSelector": "a[href*='/blog/']",
+        "titleSelector": "h3",
+        "publishedAtSelector": ".media-date",
+        "publishedAtUtcOffset": "+04:00",
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": "ewec",
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "招标", "中东"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-sppc",
+      "name": "SPPC / Principal Buyer",
+      "kind": "web_list",
+      "config": {
+        "url": "https://r.jina.ai/https://www.pb.com.sa/",
+        "parseMode": "markdown",
+        "allowUrlPrefixes": ["https://www.pb.com.sa/"],
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": "sppc",
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "招标", "中东"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false,
+      "enabled": false
+    },
+    {
+      "id": "rss-federal-register",
+      "name": "Federal Register · Energy Storage",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.federalregister.gov/api/v1/documents.rss?conditions%5Bterm%5D=%22energy+storage%22+OR+BESS&order=newest",
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "政策", "美国"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-eia",
+      "name": "EIA · Today in Energy",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.eia.gov/rss/todayinenergy.xml",
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "美国"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-aemo",
+      "name": "AEMO Newsroom",
+      "kind": "web_list",
+      "config": {
+        "url": "https://r.jina.ai/https://www.aemo.com.au/newsroom/news-updates",
+        "parseMode": "markdown",
+        "allowUrlPrefixes": ["https://www.aemo.com.au/newsroom/"],
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": "aemo",
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "澳大利亚"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false,
+      "enabled": false
+    },
+    {
+      "id": "rss-ferc",
+      "name": "FERC · Federal Register",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.federalregister.gov/api/v1/documents.rss?conditions%5Bagencies%5D%5B%5D=federal-energy-regulatory-commission&conditions%5Bterm%5D=%22energy+storage%22+OR+battery+OR+interconnection+OR+BESS&order=newest",
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "政策", "美国"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-eu-dg-energy",
+      "name": "EU DG Energy",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://energy.ec.europa.eu/node/2/rss_en",
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "政策", "欧洲"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-zawya-utilities",
+      "name": "Zawya Projects · Utilities",
+      "kind": "web_list",
+      "config": {
+        "url": "https://r.jina.ai/https://www.zawya.com/en/projects/utilities",
+        "parseMode": "markdown",
+        "allowUrlPrefixes": ["https://www.zawya.com/en/projects/utilities/"],
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T2",
+      "first_party": false,
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 120,
+      "tags": ["媒体", "中东"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false,
+      "enabled": false
+    },
+    {
+      "id": "rss-pv-tech",
+      "name": "PV Tech · Storage",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.pv-tech.org/feed/",
+        "allowCategories": ["bess", "solar-plus-storage", "energy storage", "battery storage", "battery energy storage", "battery energy storage systems", "storage"],
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T2",
+      "first_party": false,
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": ["媒体", "全球"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-energy-magazine",
+      "name": "Energy Magazine",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.energymagazine.com.au/feed/",
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T2",
+      "first_party": false,
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": ["媒体", "澳大利亚"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-fluence",
+      "name": "Fluence",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://blog.fluenceenergy.com/rss.xml",
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T1",
+      "first_party": true,
+      "owner_entity_id": "fluence",
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["官方", "厂商"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-infolink",
+      "name": "InfoLink · Energy Storage",
+      "kind": "web_list",
+      "config": {
+        "url": "https://www.infolink-group.com/energy/energy-storage-trends",
+        "allowUrlPrefixes": ["https://www.infolink-group.com/energy-article/"],
+        "itemSelector": "div.item",
+        "linkSelector": "a.tp01-3",
+        "titleSelector": "h2.title",
+        "publishedAtRegex": "<div class=\"date\">\\s*([A-Za-z]+\\s+\\d{1,2},\\s+\\d{4})",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": { "initialBackfillLimit": 8 }
+      },
+      "tier": "T2",
+      "first_party": false,
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": ["研究", "产业链"],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
     }
   ]
 }
