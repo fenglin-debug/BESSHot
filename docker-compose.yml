@@ -4,12 +4,12 @@
 # web is not a backend. It gets only the variables listed on that service, no data volume, and it
 # is not on the database network. Port 3000 is published on the host loopback (WEB_PUBLISH overrides
 # the whole mapping, for example 3000:3000). Caddy reaches web by name on the edge network.
-name: besshot
+name: aihot
 
 # Image only. Do not put env_file, secrets or volumes here: web merges this anchor.
 x-image: &image
   build: .
-  image: besshot-app
+  image: aihot-app
   restart: unless-stopped
 
 x-backend: &backend
