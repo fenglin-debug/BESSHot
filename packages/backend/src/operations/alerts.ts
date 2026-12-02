@@ -7,7 +7,7 @@
 import { beijingDate, beijingTime } from "@aihot/contracts/time";
 import { sql } from "../db.ts";
 import { beijingDay, beijingStamp, duration, formatAlert, formatRecovery, sendAlert, type Finding, type Level } from "../notify/feishu.ts";
-import { backupConfigured } from "./backup.ts";
+import { backupConfigured, offsiteBackupRequired } from "./backup.ts";
 
 const REPEAT_MS: Record<Exclude<Level, "digest">, number> = { now: 3600_000, today: 24 * 3600_000 };
 
@@ -133,11 +133,35 @@ export async function collectFindings(now = Date.now()): Promise<Finding[]> {
     });
   }
 
-  if (backupConfigured()) {
+  // Watched when an upload is configured, or when an offsite copy is required (including production
+  // with the flag left unset). Incomplete store settings used to skip this block entirely.
+  if (offsiteBackupRequired() || backupConfigured()) {
     const [b] = await sql<{ value: { at: string; uploaded: boolean; filesError?: string } }[]>`SELECT value FROM settings WHERE key = 'backup.last'`;
     const age = b ? now - Date.parse(b.value.at) : Infinity;
+    const uploaded = !!b?.value.uploaded && !b.value.filesError;
     const state = b?.value.filesError ? `数据库已上传，附件打包失败：${b.value.filesError}` : b?.value.uploaded === false ? "未上传" : "";
-    if (b?.value.uploaded && age > 50 * 3600_000) {
+    if (!backupConfigured()) {
+      out.push({
+        key: "backup.required",
+        level: "today",
+        title: "异地备份没有配好",
+        impact: "服务器出事时没有可恢复的异地副本",
+        heals: "不会",
+        action: "转给 AI 处理",
+        detail: "OFFSITE_BACKUP_REQUIRED 不是 false，但 DB_BACKUP_STORE_SECRET_ID、SECRET_KEY、BUCKET、REGION 不完整。配齐后每天 04:10 上传；明确不要异地备份则把 OFFSITE_BACKUP_REQUIRED 设为 false",
+      });
+    } else if (!uploaded && offsiteBackupRequired()) {
+      out.push({
+        key: "backup.failed",
+        level: "today",
+        title: "异地备份还没有成功记录",
+        impact: "服务器出事时没有可恢复的异地副本",
+        heals: "不会",
+        action: "转给 AI 处理",
+        detail: b ? `最近一次 ${beijingStamp(b.value.at)}${state ? `（${state}）` : "，没有上传成功"}；看 ops.backup 的运行记录` : "还没有 backup.last；看 ops.backup 的运行记录",
+        since: b ? new Date(b.value.at) : undefined,
+      });
+    } else if (uploaded && age > 50 * 3600_000) {
       out.push({
         key: "backup.failed",
         level: "today",
@@ -145,10 +169,10 @@ export async function collectFindings(now = Date.now()): Promise<Finding[]> {
         impact: "平时没有影响；万一服务器出事，最多会丢两天的数据",
         heals: "不会",
         action: "转给 AI 处理",
-        detail: `最近一次成功 ${beijingStamp(b.value.at)}；看 ops.backup 的运行记录`,
-        since: new Date(b.value.at),
+        detail: `最近一次成功 ${beijingStamp(b!.value.at)}；看 ops.backup 的运行记录`,
+        since: new Date(b!.value.at),
       });
-    } else if (!b || !b.value.uploaded || age > 30 * 3600_000) {
+    } else if (!uploaded || age > 30 * 3600_000) {
       out.push({ key: "backup.stale", level: "digest", title: "数据库备份超过一天没成功", detail: b ? `最近一次 ${beijingStamp(b.value.at)}${state ? `（${state}）` : ""}；看 ops.backup` : "还没有成功的备份记录" });
     }
   }

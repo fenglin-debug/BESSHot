@@ -4,11 +4,13 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { config, credential } from "../config.ts";
 import { sql } from "../db.ts";
+import { redactJobError } from "../lib/redact.ts";
 
 const run = promisify(execFile);
 const KEEP_LOCAL = 3;
@@ -21,9 +23,26 @@ interface Store {
   endpoint: string;
 }
 
-/** Backups run where the object store is configured (production); development never uploads. */
+/** The object store credentials are complete, so a dump can be uploaded. */
 export function backupConfigured(): boolean {
   return store() !== null;
+}
+
+/**
+ * Whether this deployment must keep an offsite copy. Set explicitly in production.
+ * Unset means yes when NODE_ENV=production, so a half-filled store cannot turn the job and the alert off together.
+ * OFFSITE_BACKUP_REQUIRED=false opts out.
+ */
+export function offsiteBackupRequired(): boolean {
+  const flag = process.env.OFFSITE_BACKUP_REQUIRED;
+  if (flag === "true") return true;
+  if (flag === "false") return false;
+  return process.env.NODE_ENV === "production";
+}
+
+/** The daily job is registered when an upload is possible or an offsite copy is required. */
+export function backupScheduled(): boolean {
+  return backupConfigured() || offsiteBackupRequired();
 }
 
 function store(): Store | null {
@@ -67,6 +86,127 @@ async function fileSha256(file: string): Promise<string> {
   return h.digest("hex");
 }
 
+const PG_PARAMS: Record<string, string> = {
+  sslmode: "PGSSLMODE",
+  sslrootcert: "PGSSLROOTCERT",
+  sslcert: "PGSSLCERT",
+  sslkey: "PGSSLKEY",
+  application_name: "PGAPPNAME",
+  options: "PGOPTIONS",
+  gssencmode: "PGGSSENCMODE",
+  channel_binding: "PGCHANNELBINDING",
+  target_session_attrs: "PGTARGETSESSIONATTRS",
+};
+
+interface DumpTarget {
+  host: string;
+  port: string;
+  database: string;
+  user: string;
+  password: string;
+  extra: NodeJS.ProcessEnv;
+}
+
+/** pgpass field: backslash and colon are escaped. */
+export function pgpassField(value: string): string {
+  return value.replace(/\\/g, "\\\\").replace(/:/g, "\\:");
+}
+
+/** One pgpass line for this connection. Exported so the failure test can check the file. */
+export function pgpassLine(target: Pick<DumpTarget, "host" | "port" | "database" | "user" | "password">): string {
+  return `${pgpassField(target.host)}:${pgpassField(target.port)}:${pgpassField(target.database)}:${pgpassField(target.user)}:${pgpassField(target.password)}\n`;
+}
+
+/** Connection pieces for pg_dump. The password is not part of the argument list. */
+export function databaseTarget(databaseUrl: string): DumpTarget {
+  let u: URL;
+  try {
+    u = new URL(databaseUrl);
+  } catch {
+    throw new Error("DATABASE_URL is not a valid URL");
+  }
+  if (u.protocol !== "postgres:" && u.protocol !== "postgresql:") throw new Error("DATABASE_URL must be a postgres URL");
+  const database = decodeURIComponent(u.pathname.replace(/^\//, ""));
+  if (!database) throw new Error("DATABASE_URL is missing a database name");
+  if (!u.hostname) throw new Error("DATABASE_URL is missing a host");
+  const extra: NodeJS.ProcessEnv = {};
+  for (const [name, value] of u.searchParams) {
+    const key = PG_PARAMS[name];
+    if (!key) throw new Error(`Unsupported database URL parameter ${name}`);
+    extra[key] = value;
+  }
+  return { host: u.hostname, port: u.port || "5432", database, user: userinfo(u.username), password: userinfo(u.password), extra };
+}
+
+/** Node's URL userinfo is still percent-encoded. pgpass needs the password pg_dump will type. */
+function userinfo(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new Error("DATABASE_URL userinfo is not valid percent-encoding");
+  }
+}
+
+function secretVariants(password: string): string[] {
+  if (password.length < 4) return [];
+  const encoded = encodeURIComponent(password);
+  return encoded === password ? [password] : [password, encoded];
+}
+
+export interface PreparedDump {
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  secrets: string[];
+  close: () => Promise<void>;
+}
+
+/**
+ * A mode-0600 pgpass file plus argv that does not contain the password. `close` deletes the file;
+ * call it even when pg_dump fails.
+ */
+export async function prepareDump(databaseUrl: string): Promise<PreparedDump> {
+  const target = databaseTarget(databaseUrl);
+  const dir = await mkdtemp(path.join(tmpdir(), "aihot-pgpass-"));
+  const file = path.join(dir, "pgpass");
+  await writeFile(file, pgpassLine(target), { mode: 0o600 });
+  await chmod(file, 0o600);
+  const env: NodeJS.ProcessEnv = { ...process.env, ...target.extra, PGPASSFILE: file };
+  delete env.DATABASE_URL;
+  delete env.PGPASSWORD;
+  const args = ["-h", target.host, "-p", target.port];
+  if (target.user) args.push("-U", target.user);
+  args.push("-d", target.database);
+  return {
+    args,
+    env,
+    secrets: secretVariants(target.password),
+    close: () => rm(dir, { recursive: true, force: true }),
+  };
+}
+
+function commandFailed(error: unknown, secrets: string[]): Error {
+  const message = redactJobError(error instanceof Error ? error.message : String(error), secrets).slice(0, 4000);
+  return new Error(message || "backup command failed");
+}
+
+interface CommandCall {
+  file: string;
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  maxBuffer: number;
+}
+
+async function execCommand(call: CommandCall): Promise<void> {
+  await run(call.file, call.args, { env: call.env, maxBuffer: call.maxBuffer });
+}
+
+function childEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  delete env.DATABASE_URL;
+  delete env.PGPASSWORD;
+  return env;
+}
+
 async function upload(s: Store, key: string, file: string, sha: string, size: number) {
   const url = new URL(`${s.endpoint}/${key}`);
   const headers = signV4({ method: "PUT", url, region: s.region, accessKey: s.secretId, secretKey: s.secretKey, payloadHash: sha, headers: { "content-length": String(size), "content-type": "application/octet-stream" } });
@@ -74,15 +214,27 @@ async function upload(s: Store, key: string, file: string, sha: string, size: nu
   if (!res.ok) throw new Error(`backup upload ${key}: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
 }
 
-export async function runBackup(now = new Date()) {
+export async function runBackup(now = new Date(), exec: (call: CommandCall) => Promise<void> = execCommand) {
   const s = store();
   const dir = path.join(config.dataDir, "backups");
   await mkdir(dir, { recursive: true });
   const stamp = now.toISOString().slice(0, 16).replace(/[-:T]/g, "");
   const dump = path.join(dir, `aihot-${stamp}.dump`);
-  await run("pg_dump", ["--format=custom", "--compress=6", "--no-owner", "--file", dump, config.databaseUrl], { maxBuffer: 16 * 1024 * 1024 });
-  // Verify before shipping: the archive must list cleanly.
-  await run("pg_restore", ["--list", dump], { maxBuffer: 64 * 1024 * 1024 });
+  const prepared = await prepareDump(config.databaseUrl);
+  try {
+    await exec({
+      file: "pg_dump",
+      args: [...prepared.args, "--format=custom", "--compress=6", "--no-owner", "--file", dump],
+      env: prepared.env,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch (error) {
+    throw commandFailed(error, prepared.secrets);
+  } finally {
+    await prepared.close();
+  }
+  // Verify before shipping: the archive must list cleanly. The password file is already gone.
+  await exec({ file: "pg_restore", args: ["--list", dump], env: childEnv(), maxBuffer: 64 * 1024 * 1024 });
   const files = path.join(dir, `aihot-files-${stamp}.tar.gz`);
   // An empty archive only when there is nothing to keep. A failure to read or pack existing files is
   // tried once more and otherwise reported: the database dump still ships, but the run fails.
@@ -90,11 +242,12 @@ export async function runBackup(now = new Date()) {
   // Feedback screenshots waiting to be forwarded are not kept: the privacy notice keeps only Feishu image keys.
   for (const d of ["uploads"]) if (await stat(path.join(config.dataDir, d)).then((i) => i.isDirectory(), () => false)) kept.push(d);
   let filesError: string | null = null;
-  if (!kept.length) await run("tar", ["-czf", files, "-T", "/dev/null"]);
+  const packEnv = childEnv();
+  if (!kept.length) await exec({ file: "tar", args: ["-czf", files, "-T", "/dev/null"], env: packEnv, maxBuffer: 16 * 1024 * 1024 });
   else {
-    const pack = () => run("tar", ["-czf", files, "-C", config.dataDir, ...kept]);
+    const pack = () => exec({ file: "tar", args: ["-czf", files, "-C", config.dataDir, ...kept], env: packEnv, maxBuffer: 16 * 1024 * 1024 });
     await pack().catch(() => pack()).catch((error: unknown) => {
-      filesError = String(error instanceof Error ? error.message : error).slice(0, 300);
+      filesError = redactJobError(error instanceof Error ? error.message : String(error)).slice(0, 300);
     });
   }
   const out: Array<{ key: string; bytes: number; sha256: string }> = [];

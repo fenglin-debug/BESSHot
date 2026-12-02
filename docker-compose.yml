@@ -1,13 +1,21 @@
-# docker compose up -d --build     → http://localhost:3000   (the admin is at /admin)
+# docker compose up -d --build     → http://127.0.0.1:3000   (the admin is at /admin)
 # docker compose --profile https up -d --build   → HTTPS for SITE_DOMAIN through Caddy
+#
+# web is not a backend. It gets only the variables listed on that service, no data volume, and it
+# is not on the database network. Port 3000 is published on the host loopback (WEB_PUBLISH overrides
+# the whole mapping, for example 3000:3000). Caddy reaches web by name on the edge network.
 name: aihot
 
-x-app: &app
+# Image only. Do not put env_file, secrets or volumes here: web merges this anchor.
+x-image: &image
   build: .
   image: aihot-app
-  env_file: .env
   restart: unless-stopped
-  environment: &app-env
+
+x-backend: &backend
+  <<: *image
+  env_file: .env
+  environment: &backend-env
     NODE_ENV: production
     DATABASE_URL: postgres://aihot:${POSTGRES_PASSWORD:-aihot}@db:5432/aihot
     AIHOT_DATA_DIR: /data
@@ -15,6 +23,8 @@ x-app: &app
     LOCAL_ROUTER_URL: http://web:3000
   volumes:
     - data:/data
+  networks:
+    - data
   depends_on:
     db:
       condition: service_healthy
@@ -29,6 +39,8 @@ services:
       POSTGRES_DB: aihot
     volumes:
       - db:/var/lib/postgresql/data
+    networks:
+      - data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aihot -d aihot"]
       interval: 5s
@@ -36,41 +48,57 @@ services:
       retries: 30
 
   # Applies the database migrations and seeds the topics and demo sources, then exits.
+  # Also on the app network so the smoke check can call http://web:3000 from this image.
   setup:
-    <<: *app
+    <<: *backend
     restart: "no"
     command: ["sh", "-c", "node scripts/migrate.ts && node scripts/seed.ts"]
+    networks:
+      - data
+      - app
 
   api:
-    <<: *app
+    <<: *backend
     command: ["node", "apps/api/src/main.ts"]
     environment:
-      <<: *app-env
+      <<: *backend-env
       API_HOST: 0.0.0.0
       API_PORT: "3001"
+    networks:
+      - data
+      - app
     depends_on:
       setup:
         condition: service_completed_successfully
 
   worker:
-    <<: *app
+    <<: *backend
     command: ["node", "apps/worker/src/main.ts"]
     # On stop the worker lets a paid call in flight finish (STOP_TIMEOUT_MS, 195 s); Docker's default
     # 10 s would kill it mid-call and leave "outcome unknown" receipts that are paid for again.
     stop_grace_period: 210s
+    networks:
+      - data
+      - app
     depends_on:
       setup:
         condition: service_completed_successfully
 
   web:
-    <<: *app
+    <<: *image
     command: ["node", "apps/web/server.ts"]
     environment:
-      <<: *app-env
+      NODE_ENV: production
+      API_BASE_URL: http://api:3001
+      SITE_URL: ${SITE_URL:-http://localhost:3000}
       WEB_HOST: 0.0.0.0
       WEB_PORT: "3000"
+      TRUST_PROXY: ${TRUST_PROXY:-false}
     ports:
-      - "${PORT:-3000}:3000"
+      - "${WEB_PUBLISH:-127.0.0.1:3000:3000}"
+    networks:
+      - edge
+      - app
     depends_on:
       api:
         condition: service_started
@@ -87,8 +115,15 @@ services:
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy:/data
+    networks:
+      - edge
     depends_on:
       - web
+
+networks:
+  edge:
+  app:
+  data:
 
 volumes:
   db: {}

@@ -2,6 +2,7 @@
 import { PgBoss, type SendOptions } from "pg-boss";
 import { config } from "../config.ts";
 import { sql, type Db } from "../db.ts";
+import { jobErrorText } from "../lib/redact.ts";
 
 let boss: PgBoss | null = null;
 let starting: Promise<PgBoss> | null = null;
@@ -100,7 +101,9 @@ export async function recordRun<T>(job: string, fn: () => Promise<T>): Promise<T
     await sql`UPDATE job_runs SET status = 'ok', finished_at = now(), detail = ${sql.json(detail as never)} WHERE id = ${row!.id}`;
     return result;
   } catch (error) {
-    await sql`UPDATE job_runs SET status = 'failed', finished_at = now(), error = ${String(error).slice(0, 4000)} WHERE id = ${row!.id}`;
+    // Scrub before the text is stored or logged: a failed child process echoes its arguments.
+    const safe = jobErrorText(error);
+    await sql`UPDATE job_runs SET status = 'failed', finished_at = now(), error = ${safe} WHERE id = ${row!.id}`;
     throw error;
   }
 }

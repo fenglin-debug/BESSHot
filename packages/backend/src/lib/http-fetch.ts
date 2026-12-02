@@ -46,6 +46,12 @@ export interface GuardedFetchOptions {
   maxRedirects?: number;
   /** "egress" by default; see EgressRoute. */
   route?: EgressRoute;
+  /**
+   * The request carries a secret (a key in the body or the query). Authorization, cookie and API-key
+   * headers count even without this flag. A credentialed request is not followed onto another origin
+   * or off HTTPS.
+   */
+  credentials?: boolean;
 }
 
 export interface GuardedResponse {
@@ -59,6 +65,30 @@ export interface GuardedResponse {
 /** How the collectors introduce themselves: the site's own crawler name and address (industry/site.ts). */
 export const DEFAULT_UA = `Mozilla/5.0 (compatible; ${SITE.crawlerName}/1.0; +${config.siteUrl}/about)`;
 
+const SECRET_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "x-api-key", "api-key", "x-auth-token", "x-goog-api-key"]);
+
+/** True when the request would reveal a secret if a redirect were followed blindly. */
+export function requestCarriesCredentials(opts: GuardedFetchOptions = {}): boolean {
+  if (opts.credentials) return true;
+  return Object.entries(opts.headers ?? {}).some(([name, value]) => !!value && SECRET_HEADERS.has(name.toLowerCase()));
+}
+
+/**
+ * Why a credentialed redirect must stop, or null when the next hop is the same origin (scheme, host
+ * and port). HTTPS to HTTP is its own reason: the origins differ, and the password would travel in
+ * clear text.
+ */
+export function credentialedRedirectProblem(from: URL, to: URL): "downgrade" | "cross-origin" | null {
+  if (from.origin === to.origin) return null;
+  if (from.protocol === "https:" && to.protocol !== "https:") return "downgrade";
+  return "cross-origin";
+}
+
+function redirectRefusal(from: URL, to: URL, reason: "downgrade" | "cross-origin"): string {
+  if (reason === "downgrade") return `Refusing credentialed redirect from ${from.origin} onto an insecure origin`;
+  return `Refusing credentialed redirect from ${from.origin} to ${to.origin}`;
+}
+
 export async function guardedFetch(input: string, opts: GuardedFetchOptions = {}): Promise<GuardedResponse> {
   // One budget includes DNS, every redirect and the body. Restarting it at each hop allowed a
   // nominal 20 s image request to occupy the API for minutes.
@@ -68,6 +98,7 @@ export async function guardedFetch(input: string, opts: GuardedFetchOptions = {}
     assertPublicUrl(target, config.allowPrivateNetworkFetch, proxied(new URL(target), route)), signal,
   );
   let url = await check(input);
+  const credentialed = requestCarriesCredentials(opts);
   const maxRedirects = opts.maxRedirects ?? 5;
   const maxBytes = opts.maxBytes ?? 8 * 1024 * 1024;
   for (let hop = 0; ; hop++) {
@@ -82,8 +113,14 @@ export async function guardedFetch(input: string, opts: GuardedFetchOptions = {}
     if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
       // Release the connection even when the next URL is refused or the redirect limit is reached.
       await res.body?.cancel();
-      if (hop >= maxRedirects) throw new Error(`Too many redirects for ${input}`);
-      url = await check(new URL(res.headers.get("location")!, url).toString());
+      if (hop >= maxRedirects) throw new Error(`Too many redirects for ${credentialed ? url.origin : input}`);
+      const next = new URL(res.headers.get("location")!, url);
+      if (credentialed) {
+        const problem = credentialedRedirectProblem(url, next);
+        // Stop before any byte of the next request, including a body or query that holds the key.
+        if (problem) throw new Error(redirectRefusal(url, next, problem));
+      }
+      url = await check(next.toString());
       continue;
     }
     const chunks: Buffer[] = [];

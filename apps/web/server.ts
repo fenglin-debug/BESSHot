@@ -7,14 +7,15 @@ import { createServer, request as httpRequest } from "node:http";
 import path from "node:path";
 import { createRequestListener } from "@react-router/node";
 import { isApiOwned, resolveRedirect } from "@aihot/contracts/http-policy";
+import { clientAddress } from "./client-address.ts";
 
 const PORT = Number(process.env.WEB_PORT || process.env.PORT || 3000);
 const HOST = process.env.WEB_HOST || "127.0.0.1";
 const API = new URL(process.env.API_BASE_URL || "http://127.0.0.1:3001");
 /**
- * Whether a reverse proxy in front (Caddy, nginx) records the visitor in X-Forwarded-For. Without one
- * the header is never believed: a visitor could name any address and slip past the api's per-visitor
- * limits (sign-in attempts, feedback).
+ * Whether a reverse proxy in front (Caddy, nginx) records the visitor in X-Forwarded-For. Without one,
+ * or when the TCP peer is not itself a loopback or private proxy, the header is never believed: a
+ * visitor could name any address and slip past the api's per-visitor limits (sign-in attempts, feedback).
  */
 const TRUST_PROXY = process.env.TRUST_PROXY === "true";
 const CLIENT_DIR = path.resolve(import.meta.dirname, "build/client");
@@ -134,8 +135,7 @@ async function handle(req: import("node:http").IncomingMessage, res: import("nod
   if (isApiOwned(pathname)) {
     // The visitor's address, decided here: the one the trusted proxy saw (the last X-Forwarded-For
     // entry), or this connection's own. Both headers carry only that.
-    const forwarded = String(req.headers["x-forwarded-for"] ?? "").split(",").map((v) => v.trim()).filter(Boolean);
-    const client = TRUST_PROXY && forwarded.length ? forwarded[forwarded.length - 1]! : (req.socket.remoteAddress ?? "");
+    const client = clientAddress(req.socket.remoteAddress, req.headers["x-forwarded-for"], TRUST_PROXY);
     const headers = { ...req.headers, "x-forwarded-for": client, "x-real-ip": client };
     const upstream = httpRequest({ hostname: API.hostname, port: API.port, path: raw, method: req.method, headers }, (up) => {
       res.writeHead(up.statusCode ?? 502, up.headers);
@@ -158,7 +158,7 @@ process.on("unhandledRejection", (reason) => {
 });
 
 server.keepAliveTimeout = 65_000;
-server.listen(PORT, HOST, () => console.log(JSON.stringify({ level: "info", msg: "web started", port: (server.address() as import("node:net").AddressInfo).port, pid: process.pid })));
+server.listen(PORT, HOST, () => console.log(JSON.stringify({ level: "info", msg: "web started", host: HOST, port: (server.address() as import("node:net").AddressInfo).port, trustProxy: TRUST_PROXY, pid: process.pid })));
 
 const shutdown = () => server.close(() => process.exit(0));
 process.on("SIGTERM", shutdown);

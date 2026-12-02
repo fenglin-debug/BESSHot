@@ -1,0 +1,29 @@
+# Availability of the public site, from GitHub's runners rather than the site's own host.
+# Set the repository variable UPTIME_URL to the public origin (https://example.com, no path).
+# Until that variable exists this workflow skips itself.
+name: Uptime
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    if: ${{ vars.UPTIME_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Public pages answer
+        env:
+          UPTIME_URL: ${{ vars.UPTIME_URL }}
+        run: |
+          set -eu
+          base="${UPTIME_URL%/}"
+          curl -fsS --retry 2 --max-time 20 "$base/api/health"
+          echo
+          curl -fsS --retry 2 --max-time 20 -o /dev/null "$base/"
+          curl -fsS --retry 2 --max-time 20 -o /dev/null "$base/daily"
