@@ -208,3 +208,32 @@ test("ensureContentTargets inserts the WeCom row disabled", async () => {
     SELECT kind, enabled, config_ref FROM notify_targets WHERE key = 'wecom-content-main'`;
   assert.deepEqual(row, { kind: "wecom_webhook", enabled: false, config_ref: "WECOM_PUSH_WEBHOOK_URL" });
 });
+
+test("pushSelected delays a selected article until visible_after has passed", async () => {
+  posted.length = 0;
+  await target(WECOM, "wecom_webhook", "WECOM_PUSH_WEBHOOK_URL");
+  config.wecomContentPushEnabled = true;
+  const id = await article();
+  const now = new Date();
+  const visibleAfter = new Date(now.getTime() + 10 * 60_000);
+  await sql`UPDATE publications SET visible_after = ${visibleAfter} WHERE article_id = ${id}`;
+
+  const held = await pushSelected(id, now);
+  assert.equal(held.status, "retry");
+  if (held.status === "retry") {
+    assert.equal(held.reason, "release gate");
+    assert.equal(held.after.getTime(), visibleAfter.getTime() + 5_000);
+  }
+  assert.equal(posted.length, 0);
+
+  const pushed = await pushSelected(id, new Date(visibleAfter.getTime() + 5_000));
+  assert.equal(pushed.status, "pushed");
+  assert.equal(posted.length, 1);
+
+  posted.length = 0;
+  const unreleased = await article();
+  await sql`UPDATE publications SET visible_after = NULL WHERE article_id = ${unreleased}`;
+  assert.deepEqual(await pushSelected(unreleased), { status: "skipped", reason: "not released" });
+  assert.equal(posted.length, 0);
+  config.wecomContentPushEnabled = false;
+});

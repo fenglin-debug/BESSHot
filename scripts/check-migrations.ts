@@ -9,11 +9,37 @@ const isMigration = (file: string) => /^(database\/migrations|modules\/[^/]+\/mi
 
 export function checkMigrations(root: string, base: string): string[] {
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  const before = new Set(git("ls-tree", "-r", "--name-only", base).split("\n").filter(isMigration));
-  const current = git("ls-files", "--cached", "--others", "--exclude-standard").split("\n").filter((file) => isMigration(file) && existsSync(path.join(root, file)));
+  const beforeSha = new Map<string, string>();
+  for (const line of git("ls-tree", "-r", base).split(/\r?\n/)) {
+    if (!line) continue;
+    const [meta, file] = line.split("\t");
+    const sha = meta?.split(/\s+/)[2];
+    if (file && sha && isMigration(file)) beforeSha.set(file, sha);
+  }
+  const before = new Set(beforeSha.keys());
+  const current = git("ls-files", "--cached", "--others", "--exclude-standard").split(/\r?\n/).filter((file) => isMigration(file) && existsSync(path.join(root, file)));
   const problems: string[] = [];
+  const presentBefore: string[] = [];
   for (const file of before) {
-    if (!existsSync(path.join(root, file)) || readFileSync(path.join(root, file), "utf8") !== git("show", `${base}:${file}`)) problems.push(`${file}: deployed migrations are immutable; add a new migration`);
+    if (!existsSync(path.join(root, file))) {
+      problems.push(`${file}: deployed migrations are immutable; add a new migration`);
+    } else {
+      presentBefore.push(file);
+    }
+  }
+  if (presentBefore.length) {
+    const hashes = execFileSync("git", ["hash-object", "--stdin-paths"], {
+      cwd: root,
+      input: `${presentBefore.join("\n")}\n`,
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    }).trimEnd().split(/\r?\n/);
+    for (let i = 0; i < presentBefore.length; i++) {
+      const file = presentBefore[i]!;
+      if (hashes[i] !== beforeSha.get(file)) {
+        problems.push(`${file}: deployed migrations are immutable; add a new migration`);
+      }
+    }
   }
   const names = new Set<string>();
   for (const file of current) {

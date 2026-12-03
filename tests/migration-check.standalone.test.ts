@@ -42,3 +42,15 @@ test("new module migrations are checked even when untracked or named below the c
   write("modules/example/migrations/0055_safe.sql", "CREATE INDEX CONCURRENTLY IF NOT EXISTS example_idx ON example (id);");
   assert.deepEqual(checkMigrations(root, "HEAD"), []);
 });
+
+test("CRLF line endings in working tree do not falsely flag unchanged LF history under core.autocrlf", () => {
+  write("database/migrations/0002_multiline.sql", "SELECT 1;\nUPDATE old_table SET done = true;\n");
+  git("add", "database/migrations/0002_multiline.sql");
+  git("commit", "-qm", "multiline");
+  git("config", "core.autocrlf", "true");
+  write("database/migrations/0002_multiline.sql", "SELECT 1;\r\nUPDATE old_table SET done = true;\r\n");
+  assert.deepEqual(checkMigrations(root, "HEAD"), []);
+  write("database/migrations/0002_multiline.sql", "SELECT 2;\r\nUPDATE old_table SET done = true;\r\n");
+  assert.match(checkMigrations(root, "HEAD").join("\n"), /0002_multiline\.sql:.*immutable/);
+  git("restore", ".");
+});

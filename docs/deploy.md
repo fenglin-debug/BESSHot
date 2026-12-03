@@ -12,13 +12,18 @@ node scripts/init-env.ts --llm-key <你的模型 API Key>
 
 `init-env.ts` 会生成 `.env`，填好随机密钥和管理员密码，并把密码打印一次。机器上没有 Node 的话，把 `.env.example` 复制成 `.env`，自己填 `ADMIN_PASSWORD`（至少 12 位）、`SESSION_SECRET`、`IMG_PROXY_SIGN_SECRET`、`POSTGRES_PASSWORD`（各用 `openssl rand -hex 32` 生成）和 `LLM_API_KEY`。
 
-启动前检查 `.env` 的 `SITE_URL`：本机试用保留 `http://localhost:3000`；部署到服务器时改成读者实际访问的地址。例如通过服务器 IP 访问时（把示例 IP 换成自己的）：
+启动前检查 `.env` 的 `SITE_URL`：本机试用保留 `http://localhost:3000`；部署到服务器时改成读者实际访问的地址（使用域名和 HTTPS 时见下方「配域名和 HTTPS」）。RSS、分享链接、站点地图和 Agent Markdown 中的绝对链接都使用这个值，不会随浏览器访问的地址自动改变。
+
+默认 `docker-compose.yml` 为了安全只把网页端口 `3000` 绑定在宿主机回环地址 `127.0.0.1:3000` 上，**直接从另一台电脑访问 `http://服务器地址:3000` 会连不上**：
+
+- **本机访问**：在服务器本机（或通过 SSH 端口转发）打开 `http://127.0.0.1:3000`（或 `http://localhost:3000`）。
+- **域名 + 反向代理访问（推荐）**：保持默认 `127.0.0.1:3000` 绑定，按下方「配域名和 HTTPS」使用内置 Caddy（`--profile https`）或宿主机 Nginx 反代到 `http://127.0.0.1:3000`，同时配置 `SITE_URL` 和 `TRUST_PROXY=true`。
+- **临时/内网直接通过 `服务器IP:3000` 访问**：除了改 `SITE_URL`（把示例 IP 换成自己的）之外，还要在 `.env` 里显式打开监听地址（公开到外网前请改回默认回环绑定并配好 HTTPS 反向代理）：
 
 ```dotenv
 SITE_URL=http://192.0.2.10:3000
+WEB_PUBLISH=3000:3000
 ```
-
-RSS、分享链接、站点地图和 Agent Markdown 中的绝对链接都使用这个值，不会随浏览器访问的地址自动改变。使用域名和 HTTPS 时按下方「配域名和 HTTPS」设置。
 
 配置完成后启动：
 
@@ -26,7 +31,7 @@ RSS、分享链接、站点地图和 Agent Markdown 中的绝对链接都使用�
 docker compose up -d --build
 ```
 
-启动后打开 `http://服务器地址:3000`，后台在 `/admin`，用管理员密码登录。第一次启动会导入示范信源，一两分钟后开始出现内容；第一次导入的一百多条资料大约半小时处理完（每条都要预筛、评分、结构化、写标题摘要，再归组）。
+启动后打开上面配置的访问地址（本机为 `http://127.0.0.1:3000`，配好反向代理或 `WEB_PUBLISH=3000:3000` 后为对应的外部地址），后台在 `/admin`，用管理员密码登录。第一次启动会导入示范信源，一两分钟后开始出现内容；第一次导入的一百多条资料大约半小时处理完（每条都要预筛、评分、结构化、写标题摘要，再归组）。
 
 `docker compose` 会起五个容器：`db`（PostgreSQL 17）、`setup`（每次启动先跑数据库迁移和种子数据，然后退出）、`api`、`worker`（抓取、模型处理、定时任务）、`web`（网页）。`web` 只接收网站地址、API 地址等网页配置，通过 HTTP 读取 API；数据库、模型和管理员密钥，以及数据卷，只交给后端容器。
 

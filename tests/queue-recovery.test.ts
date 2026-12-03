@@ -9,7 +9,7 @@ import { config } from "@aihot/backend/config";
 import { getBoss, enqueue, QUEUES, recordRun, stopBoss } from "@aihot/backend/jobs/queue";
 
 import { closeDb, sql } from "@aihot/backend/db";
-import { closeInterruptedRuns, runOwner } from "@aihot/backend/jobs/runs";
+import { closeInterruptedRuns, DEFAULT_REPLACED_WORKER_GRACE_MS, runOwner, setRunOwnerRole } from "@aihot/backend/jobs/runs";
 import { BudgetExceededError } from "@aihot/backend/providers/receipts";
 
 after(async () => { await stopBoss(); await closeDb(); });
@@ -129,4 +129,55 @@ test('ordinary clients leave timer dispatch to the designated worker', async () 
   await getBoss({ supervise: true });
   await pollFor(async () => (await sql`SELECT count(*)::int AS count FROM pgboss.job WHERE name='ownership.target'`)[0]!.count > 0, "designated worker to forward the timer", 12_000);
   assert.equal((await sql`SELECT count(*)::int AS count FROM pgboss.job WHERE name='ownership.target'`)[0]!.count, 1);
+});
+
+test("a recreated worker container closes interrupted runs from the replaced container while keeping foreign hosts", { skip: !["linux", "darwin"].includes(process.platform) }, async (t) => {
+  const [previousHb] = await sql<{ value: unknown; updated_at: Date }[]>`SELECT value, updated_at FROM settings WHERE key = 'heartbeat.worker'`;
+  setRunOwnerRole("worker");
+  t.after(async () => {
+    setRunOwnerRole(undefined);
+    await sql`DELETE FROM settings WHERE key = 'heartbeat.worker'`;
+    if (previousHb) {
+      await sql`INSERT INTO settings (key, value, updated_by, updated_at) VALUES ('heartbeat.worker', ${sql.json(previousHb.value as never)}, 'worker', ${previousHb.updated_at})`;
+    }
+  });
+
+  const local = await runOwner();
+  const id = `container-recreate-${tag()}`;
+  const staleHost = `old-worker-${tag()}`;
+  const drainingHost = `draining-worker-${tag()}`;
+  const foreignHost = `foreign-api-${tag()}`;
+
+  await sql`
+    INSERT INTO settings (key, value, updated_by, updated_at)
+    VALUES ('heartbeat.worker', ${sql.json({ pid: 1, host: staleHost, release: "dev", startedAt: new Date(Date.now() - 600_000).toISOString(), at: new Date(Date.now() - 180_000).toISOString() })}, 'worker', now() - interval '3 minutes')
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`;
+
+  const [staleRun] = await sql<{ id: number }[]>`INSERT INTO job_runs (job, detail) VALUES (${`${id}-stale`}, ${sql.json({ owner: { host: staleHost, platform: local.platform, pid: 1, birth: local.birth } })}) RETURNING id`;
+  const [drainingRun] = await sql<{ id: number }[]>`INSERT INTO job_runs (job, detail) VALUES (${`${id}-draining`}, ${sql.json({ owner: { host: drainingHost, platform: local.platform, pid: 1, birth: local.birth, role: "worker" } })}) RETURNING id`;
+  const [foreignRun] = await sql<{ id: number }[]>`INSERT INTO job_runs (job, detail) VALUES (${`${id}-foreign`}, ${sql.json({ owner: { host: foreignHost, platform: local.platform, pid: 999999, birth: local.birth } })}) RETURNING id`;
+
+  const immediate = await closeInterruptedRuns();
+  assert.ok(immediate.jobs >= 1);
+  assert.equal((await sql`SELECT status FROM job_runs WHERE id = ${staleRun!.id}`)[0]!.status, "skipped");
+  assert.equal((await sql`SELECT status FROM job_runs WHERE id = ${drainingRun!.id}`)[0]!.status, "running");
+  assert.equal((await sql`SELECT status FROM job_runs WHERE id = ${foreignRun!.id}`)[0]!.status, "running");
+
+  const afterGrace = await closeInterruptedRuns({ now: Date.now() + DEFAULT_REPLACED_WORKER_GRACE_MS + 10_000 });
+  assert.ok(afterGrace.jobs >= 1);
+  assert.equal((await sql`SELECT status FROM job_runs WHERE id = ${drainingRun!.id}`)[0]!.status, "skipped");
+  assert.equal((await sql`SELECT status FROM job_runs WHERE id = ${foreignRun!.id}`)[0]!.status, "running");
+
+  const simNow = Date.now() + DEFAULT_REPLACED_WORKER_GRACE_MS + 10_000;
+  const activeOtherHost = `active-other-worker-${tag()}`;
+  const [activeOtherRun] = await sql<{ id: number }[]>`
+    INSERT INTO job_runs (job, detail)
+    VALUES (${`${id}-active-other`}, ${sql.json({ owner: { host: activeOtherHost, platform: local.platform, pid: 1, birth: "other-machine-boot:999", role: "worker" } })})
+    RETURNING id`;
+  await sql`
+    INSERT INTO settings (key, value, updated_by, updated_at)
+    VALUES ('heartbeat.worker', ${sql.json({ pid: 1, host: activeOtherHost, release: "dev", startedAt: new Date(simNow).toISOString(), at: new Date(simNow).toISOString() })}, 'worker', ${new Date(simNow)})
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`;
+  await closeInterruptedRuns({ now: simNow });
+  assert.equal((await sql`SELECT status FROM job_runs WHERE id = ${activeOtherRun!.id}`)[0]!.status, "running");
 });

@@ -12,6 +12,8 @@ import { upsertMaterial } from "@aihot/backend/content/materials";
 import { stopBoss } from "@aihot/backend/jobs/queue";
 import { pushSelected } from "@aihot/backend/notify/selected";
 import { publishArticle } from "@aihot/backend/publication/publish";
+import { loadContact, saveContact } from "@aihot/backend/site/contact";
+import { buildApp } from "../apps/api/src/app.ts";
 
 const T = tag();
 const SOURCE = `test-ops-${T}`;
@@ -160,4 +162,31 @@ test("a push with no DingTalk form records a skip at an enabled DingTalk target"
   const out = await deliverContent({ subjectKind: "test", subjectId: `cardonly-${T}`, dedupeKey: `cardonly-${T}`, contentAt: new Date(), card: { any: 1 }, targetKey: key });
   assert.deepEqual(out, [{ target: key, status: "skipped" }]);
   config.dingtalkContentPushEnabled = false;
+});
+
+test("legacy contact QR defaults resolve to packed files while preserving uploaded QR codes", async () => {
+  const [previous] = await sql<{ value: unknown }[]>`SELECT value FROM settings WHERE key = 'contact_qr'`;
+  const app = await buildApp();
+  try {
+    await saveContact({ wechatQr: "/contact/qr-wechat-12345678.png", feishuQr: "/contact/feishu.jpg" }, "test");
+    assert.deepEqual(await loadContact(), {
+      wechatQr: "/contact/qr-wechat-12345678.png",
+      feishuQr: "/contact/qr-feishu.jpg",
+    });
+
+    await saveContact({ wechatQr: "/contact/wechat.jpg", feishuQr: "/contact/feishu.jpg" }, "test");
+    assert.deepEqual(await loadContact(), {
+      wechatQr: "/contact/qr-wechat.jpg",
+      feishuQr: "/contact/qr-feishu.jpg",
+    });
+
+    for (const url of ["/contact/wechat.jpg", "/contact/feishu.jpg", "/contact/qr-wechat.jpg", "/contact/qr-feishu.jpg"]) {
+      const res = await app.inject({ method: "GET", url });
+      assert.equal(res.statusCode, 200, url);
+    }
+  } finally {
+    await app.close();
+    await sql`DELETE FROM settings WHERE key = 'contact_qr'`;
+    if (previous) await sql`INSERT INTO settings (key, value, updated_by) VALUES ('contact_qr', ${sql.json(previous.value as never)}, 'test')`;
+  }
 });

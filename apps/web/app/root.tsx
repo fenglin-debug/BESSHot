@@ -16,6 +16,7 @@ import { SearchOverlay } from "./features/search/SearchOverlay";
 import { BackToTop, NavigationProgress, refreshAsked } from "./components/shell/Chrome";
 import { EnglishHint } from "./components/shell/EnglishHint";
 import { buttonClass } from "./components/ui/Controls";
+import { readJson, writeRaw } from "./lib/browser-storage";
 import { rememberPage, APPEARANCE_BOOT_SCRIPT, THEME_COLOR, useAppearanceSync } from "./lib/local-state";
 import { documentRead } from "./lib/api.server";
 import { useHydrated, useHydratedFlag } from "./lib/hydration";
@@ -116,13 +117,9 @@ function SiteShell({ changelogVersion, children }: { changelogVersion: string | 
 function usePageview(pathname: string) {
   useEffect(() => {
     if (pathname === "/admin" || pathname.startsWith("/admin/")) return;
-    try {
-      const prev = JSON.parse(sessionStorage.getItem("pv-sent") || "null") as { path?: string; at?: number } | null;
-      if (prev?.path === pathname && prev.at && Date.now() - prev.at < 1500) return;
-      sessionStorage.setItem("pv-sent", JSON.stringify({ path: pathname, at: Date.now() }));
-    } catch {
-      // private mode
-    }
+    const prev = readJson("pv-sent", "session") as { path?: string; at?: number } | null;
+    if (prev?.path === pathname && prev.at && Date.now() - prev.at < 1500) return;
+    writeRaw("pv-sent", JSON.stringify({ path: pathname, at: Date.now() }), "session");
     fetch("/api/site/pageview", { method: "POST", keepalive: true }).catch(() => {});
   }, [pathname]);
 }

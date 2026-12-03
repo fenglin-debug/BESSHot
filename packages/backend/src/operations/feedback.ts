@@ -16,6 +16,7 @@ import { config, credential, feishuInternalEnabled } from "../config.ts";
 import { sql, type Db } from "../db.ts";
 import { audit } from "../audit.ts";
 import { modelFor } from "../editorial/models.ts";
+import { enqueue, QUEUES } from "../jobs/queue.ts";
 import { logError } from "../lib/log-error.ts";
 import { serverModules } from "../modules.ts";
 import { downloadImage, ImageRefusedError, sendToChat, uploadImage } from "../notify/feishu.ts";
@@ -32,6 +33,25 @@ export function feedbackScreenshotPath(key: string | null): string | null {
   return /^[\w.-]+$/.test(name) ? path.join(feedbackScreenshotsDir(), name) : null;
 }
 
+/** Basenames of local screenshot files still referenced by a feedback row (`local:<name>`). */
+export async function referencedLocalScreenshots(db: Db = sql): Promise<Set<string>> {
+  const rows = await db<{ screenshot_key: string }[]>`SELECT screenshot_key FROM feedback WHERE screenshot_key LIKE 'local:%'`;
+  const names = new Set<string>();
+  for (const row of rows) {
+    const file = feedbackScreenshotPath(row.screenshot_key);
+    if (file) names.add(path.basename(file));
+  }
+  return names;
+}
+
+/** Coordinates local screenshot deletion with backup snapshot pinning. */
+export async function removeFeedbackScreenshotFile(file: string): Promise<void> {
+  await sql.begin(async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock_shared(hashtext('backup.feedback_screenshots'))`;
+    await unlink(file).catch(() => {});
+  });
+}
+
 export async function readFeedbackScreenshotData(key: string | null): Promise<Buffer | null> {
   if (key?.startsWith("feishu:")) return downloadImage(key.slice("feishu:".length));
   const file = feedbackScreenshotPath(key);
@@ -40,7 +60,7 @@ export async function readFeedbackScreenshotData(key: string | null): Promise<Bu
 
 export async function deleteFeedbackScreenshotFile(key: string | null): Promise<void> {
   const file = feedbackScreenshotPath(key);
-  if (file) await unlink(file).catch(() => {});
+  if (file) await removeFeedbackScreenshotFile(file);
 }
 
 export class FeedbackRejected extends Error {
@@ -224,9 +244,11 @@ export async function submitFeedback(input: FeedbackInput): Promise<{ id: number
     });
     // Rejections are thrown after commit so their counters and temporary bans survive.
     if (result instanceof FeedbackRejected) throw result;
-    if (result.fresh) void pushFeedback(result.id).catch((error) => {
-      console.warn(JSON.stringify({ level: "warn", msg: "feedback forward failed", id: result.id, err: logError(error) }));
-    });
+    if (result.fresh && screenshotsForwarded()) {
+      await enqueue(QUEUES.forwardFeedback, { feedbackId: result.id }, { singletonKey: `feedback:${result.id}` }).catch((error) => {
+        console.warn(JSON.stringify({ level: "warn", msg: "feedback enqueue failed", id: result.id, err: logError(error) }));
+      });
+    }
     return { id: result.id };
   } catch (error) {
     if (file) await unlink(file).catch(() => {});
@@ -311,14 +333,14 @@ async function screenshotFor(fb: { id: number; screenshot_key: string | null; cr
   try {
     const imageKey = await uploadImage(data, path.basename(file));
     await sql`UPDATE feedback SET screenshot_key = ${`feishu:${imageKey}`} WHERE id = ${fb.id}`;
-    await unlink(file).catch(() => {});
+    await removeFeedbackScreenshotFile(file);
     return { imageKey, note: null };
   } catch (error) {
     // The forwarding sweep tries again; after a day, or at once when Feishu refuses the picture itself,
     // the text goes without it.
     if (!(error instanceof ImageRefusedError) && Date.now() - fb.created_at.getTime() < SCREENSHOT_GIVE_UP_MS) throw error;
     await sql`UPDATE feedback SET screenshot_key = 'gone:upload' WHERE id = ${fb.id}`;
-    await unlink(file).catch(() => {});
+    await removeFeedbackScreenshotFile(file);
     return { imageKey: null, note: "（截图未能上传，已删除）" };
   }
 }
@@ -363,24 +385,37 @@ export async function forwardFeedbackToFeishu(id: number, tell = true): Promise<
  * sweep lets go of it. A model that cannot answer (off, out of budget, down) never holds a report back.
  * One from a page a module handles itself is not told either: its screenshot goes to Feishu and the module takes it.
  */
-async function pushFeedback(id: number): Promise<"sent" | "kept" | "disabled" | "dropped"> {
+export async function pushFeedback(id: number): Promise<"sent" | "kept" | "disabled" | "dropped"> {
   if (!screenshotsForwarded()) return "disabled";
-  const [fb] = await sql<{ id: number; content: string; screenshot_key: string | null; page_url: string | null; surface_id: string | null; status: string }[]>`
-    SELECT id, content, screenshot_key, page_url, surface_id, status FROM feedback WHERE id = ${id} AND forwarded_at IS NULL`;
-  const verdict = fb?.status === "new" ? await judgeFeedback(fb).catch(() => null) : null;
-  if (verdict?.data.noise) {
-    const dropped = await sql.begin(async (tx) => {
-      const rows = await tx`UPDATE feedback SET status = 'spam', kind = 'other', note = ${`${beijingStamp(new Date())} 模型判断没有内容，未转发`}, forward_error = NULL, updated_at = now()
-        WHERE id = ${id} AND status = 'new' RETURNING id`;
-      if (rows.length) await audit("feedback-auto", "feedback.update", `feedback:${id}`, "模型判断没有内容", { status: "new" }, { status: "spam", kind: "other" }, { db: tx });
-      await completeReceipt(tx, verdict.receiptId);
-      return rows.length > 0;
-    });
-    if (dropped) return "dropped";
-  } else if (verdict) {
-    await completeReceipt(sql, verdict.receiptId);
+  const lockConn = await sql.reserve();
+  let locked = false;
+  try {
+    const [claim] = await lockConn<{ locked: boolean }[]>`
+      SELECT pg_try_advisory_lock(hashtextextended(${`feedback.push:${id}`}, 0)) AS locked`;
+    locked = !!claim?.locked;
+    if (!locked) return "disabled";
+    const [fb] = await sql<{ id: number; content: string; screenshot_key: string | null; page_url: string | null; surface_id: string | null; status: string }[]>`
+      SELECT id, content, screenshot_key, page_url, surface_id, status FROM feedback
+      WHERE id = ${id} AND forwarded_at IS NULL AND forward_error IS NOT NULL`;
+    if (!fb) return "disabled";
+    const verdict = fb.status === "new" ? await judgeFeedback(fb).catch(() => null) : null;
+    if (verdict?.data.noise) {
+      const dropped = await sql.begin(async (tx) => {
+        const rows = await tx`UPDATE feedback SET status = 'spam', kind = 'other', note = ${`${beijingStamp(new Date())} 模型判断没有内容，未转发`}, forward_error = NULL, updated_at = now()
+          WHERE id = ${id} AND status = 'new' RETURNING id`;
+        if (rows.length) await audit("feedback-auto", "feedback.update", `feedback:${id}`, "模型判断没有内容", { status: "new" }, { status: "spam", kind: "other" }, { db: tx });
+        await completeReceipt(tx, verdict.receiptId);
+        return rows.length > 0;
+      });
+      if (dropped) return "dropped";
+    } else if (verdict) {
+      await completeReceipt(sql, verdict.receiptId);
+    }
+    return await forwardFeedbackToFeishu(id, !moduleHandlesFeedback(fb.page_url, fb.surface_id));
+  } finally {
+    if (locked) await lockConn`SELECT pg_advisory_unlock(hashtextextended(${`feedback.push:${id}`}, 0))`.catch(() => {});
+    lockConn.release();
   }
-  return forwardFeedbackToFeishu(id, !fb || !moduleHandlesFeedback(fb.page_url, fb.surface_id));
 }
 
 /**

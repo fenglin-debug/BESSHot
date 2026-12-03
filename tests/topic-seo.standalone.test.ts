@@ -3,6 +3,7 @@
 // the page does not show, and a list it shows keeps its order and links to event pages only.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { tagTopics } from "@aihot/backend/publication/topics";
 import { siteUrl, topicLd } from "../apps/web/app/lib/seo.ts";
 
 const topic = {
@@ -35,4 +36,16 @@ test("a list the page shows keeps its ordered entry names and public story links
     { "@type": "ListItem", position: 1, name: "正式发布", url: `${siteUrl()}/story/model-release` },
     { "@type": "ListItem", position: 2, name: "历史节点" },
   ]);
+});
+
+test("generic tags keep site-wide filter links while matching topic tags link directly", () => {
+  assert.deepEqual(
+    tagTopics(["光储", "独立储能", "容量市场", "并网", "长时储能", "CATL", "政策监管"]),
+    {
+      "并网": "interconnection",
+      "长时储能": "ldes",
+      CATL: "catl",
+      "政策监管": "policy",
+    },
+  );
 });

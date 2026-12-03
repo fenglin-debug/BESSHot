@@ -60,6 +60,7 @@ services:
 
   api:
     <<: *backend
+    hostname: api
     command: ["node", "apps/api/src/main.ts"]
     environment:
       <<: *backend-env
@@ -74,6 +75,7 @@ services:
 
   worker:
     <<: *backend
+    hostname: worker
     command: ["node", "apps/worker/src/main.ts"]
     # Let the worker drain backups and paid calls (STOP_TIMEOUT_MS, 470 s), then close its database.
     # Docker sends SIGTERM to the worker first; after this window it kills the remaining processes.

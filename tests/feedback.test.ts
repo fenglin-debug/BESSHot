@@ -24,8 +24,10 @@ import { listFeedback, readFeedbackScreenshot, updateFeedback, banFeedbackEmail,
 import { Conflict } from "@aihot/backend/audit";
 import { config } from "@aihot/backend/config";
 import { closeDb, sql } from "@aihot/backend/db";
+import { registerNotifyJobs } from "@aihot/backend/jobs/notify";
+import { getBoss, QUEUES, stopBoss } from "@aihot/backend/jobs/queue";
 import { defineServerModule, installModules } from "@aihot/backend/modules";
-import { forwardFeedbackToFeishu, forwardPendingFeedback, moduleHandlesFeedback, sitePath, sniffImageType, submitFeedback, FeedbackRejected, feedbackSourceHash, feedbackEmailKey } from "@aihot/backend/operations/feedback";
+import { forwardFeedbackToFeishu, forwardPendingFeedback, moduleHandlesFeedback, pushFeedback, sitePath, sniffImageType, submitFeedback, FeedbackRejected, feedbackSourceHash, feedbackEmailKey } from "@aihot/backend/operations/feedback";
 import { dailyRetention } from "@aihot/backend/operations/retention";
 import { buildApp } from "../apps/api/src/app.ts";
 import { registerAdmin } from "../apps/api/src/routes/admin.ts";
@@ -81,6 +83,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
 after(async () => {
   globalThis.fetch = realFetch;
   await uploadApp.close();
+  await stopBoss();
   await closeDb();
   await rm(config.dataDir, { recursive: true });
 });
@@ -151,7 +154,7 @@ test("a picture Feishu refuses is dropped at once, and the text still goes", asy
   assert.ok(!existsSync(file));
 });
 
-test("screenshots left behind are removed after a week, whether or not forwarding ran; without the chat they stay", async () => {
+test("screenshots left behind are removed after a week, while DB-referenced local screenshots survive retention until forwarded", async () => {
   const dir = path.join(config.dataDir, "feedback-screenshots");
   mkdirSync(dir, { recursive: true });
   const stale = path.join(dir, `stale-${T}.png`);
@@ -160,14 +163,30 @@ test("screenshots left behind are removed after a week, whether or not forwardin
   writeFileSync(recent, "x");
   const nineDaysAgo = new Date(Date.now() - 9 * 86400_000);
   utimesSync(stale, nineDaysAgo, nineDaysAgo);
+
+  const { id, file: referencedFile } = await submit();
+  await olderBy(id, "9 days");
+  utimesSync(referencedFile, nineDaysAgo, nineDaysAgo);
+
   process.env.FEISHU_INTERNAL_ENABLED = "false";
   assert.equal((await dailyRetention()).deletedScreenshots, 0);
   assert.ok(existsSync(stale), "a screenshot nobody forwards is the only copy");
+  assert.ok(existsSync(referencedFile));
+
   process.env.FEISHU_INTERNAL_ENABLED = "true";
   const result = await dailyRetention();
   assert.ok(result.deletedScreenshots >= 1);
-  assert.ok(!existsSync(stale));
+  assert.ok(!existsSync(stale), "unreferenced orphan older than 8 days is deleted");
   assert.ok(existsSync(recent), "a screenshot still waiting for forwarding stays");
+  assert.ok(existsSync(referencedFile), "a >8 day screenshot still referenced by local: stays");
+
+  const opened = await readFeedbackScreenshot(id);
+  assert.ok(opened && sniffImageType(opened) === "image/png", "admin can still open the >8 day local screenshot");
+
+  assert.equal(await forwardFeedbackToFeishu(id), "sent");
+  assert.ok(!existsSync(referencedFile), "local file is removed once uploaded to Feishu");
+  const fromFeishu = await readFeedbackScreenshot(id);
+  assert.ok(fromFeishu && sniffImageType(fromFeishu) === "image/png");
 });
 
 test("imported feedback that was never forwarded is not sent now", async () => {
@@ -178,16 +197,34 @@ test("imported feedback that was never forwarded is not sent now", async () => {
   assert.equal(sentFor(row!.id), undefined);
 });
 
-test("a browser retry creates one feedback and forwards one notification", async () => {
-  process.env.FEISHU_INTERNAL_ENABLED = "true";
-  const input = { ip: "203.0.113.190", userAgent: "Firefox", content: `重试的安全报告 ${T}: <script>alert(1)</script>` };
-  const results = await Promise.all(Array.from({ length: 4 }, () => submitFeedback(input)));
-  assert.equal(new Set(results.map(r => r.id)).size, 1);
-  const id = results[0]!.id;
-  await pollFor(async () => (await state(id)).forwarded, "feedback forwarding");
-  assert.ok((await state(id)).forwarded);
+test("concurrent worker push and periodic sweep send a pending feedback at most once", async () => {
+  const { id } = await submit();
+  await olderBy(id, "10 minutes");
+  let entered!: () => void;
+  const inFlight = new Promise<void>(resolve => { entered = resolve; });
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.includes("/im/v1/messages")) {
+      entered();
+      await hold;
+    }
+    return prevFetch(input, init);
+  }) as typeof fetch;
+  try {
+    const first = pushFeedback(id);
+    await inFlight;
+    const sweep = await forwardPendingFeedback();
+    assert.deepEqual(sweep, { sent: 0, failed: 0 });
+    release();
+    assert.equal(await first, "sent");
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
   assert.equal(feishu.sent.filter(m => m.title === `反馈 #${id}`).length, 1);
-  assert.ok(JSON.stringify(sentFor(id)?.content).includes(input.content));
+  assert.equal((await state(id)).forwarded, true);
 });
 
 test("a report the model reads as empty is marked spam and not pushed; a real one, or a model that cannot answer, still goes out", async () => {
@@ -714,4 +751,32 @@ test("multipart retries reuse one screenshot and ID across both Host headers", a
   assert.equal(retry.statusCode, 201);
   assert.equal(first.json().id, retry.json().id);
   assert.equal((await readdir(path.join(config.dataDir, "feedback-screenshots"))).length, before + 1);
+});
+
+test("a browser retry creates one feedback and forwards one notification through the worker queue", async (t) => {
+  pointModels(MODEL_URL, ["qwen3.7-flash"]);
+  const previousModelCalls = process.env.MODEL_CALLS_ENABLED;
+  process.env.MODEL_CALLS_ENABLED = "true";
+  process.env.FEISHU_INTERNAL_ENABLED = "true";
+  t.after(() => {
+    if (previousModelCalls === undefined) delete process.env.MODEL_CALLS_ENABLED;
+    else process.env.MODEL_CALLS_ENABLED = previousModelCalls;
+  });
+
+  await sql`DELETE FROM pgboss.job WHERE name = ${QUEUES.forwardFeedback} AND state = 'created'`;
+  const callsBefore = model.calls;
+  const input = { ip: "203.0.113.190", userAgent: "Firefox", content: `重试的安全报告 ${T}: <script>alert(1)</script>` };
+  const results = await Promise.all(Array.from({ length: 4 }, () => submitFeedback(input)));
+  assert.equal(new Set(results.map(r => r.id)).size, 1);
+  const id = results[0]!.id;
+  assert.equal(model.calls, callsBefore, "API submission must not run the model call in-process");
+  assert.equal(sentFor(id), undefined, "API submission must not push to Feishu in-process");
+
+  await registerNotifyJobs(await getBoss());
+  await pollFor(async () => (await state(id)).forwarded, "worker feedback forwarding", 10_000);
+  assert.ok((await state(id)).forwarded);
+  assert.equal(model.calls, callsBefore + 1);
+  assert.equal((await sql`SELECT count(*)::int AS n FROM receipts WHERE purpose = 'judge_feedback' AND subject = ${`feedback:${id}`} AND status = 'completed'`)[0]!.n, 1);
+  assert.equal(feishu.sent.filter(m => m.title === `反馈 #${id}`).length, 1);
+  assert.ok(JSON.stringify(sentFor(id)?.content).includes(input.content));
 });

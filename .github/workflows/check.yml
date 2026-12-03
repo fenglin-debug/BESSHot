@@ -47,10 +47,25 @@ jobs:
       - name: Install
         run: npm ci --no-audit --no-fund
       - name: Online migration safety
-        # New migrations against the PR base: deployed ones unchanged, no whole-table rewrite or blocking index in a release.
+        # New migrations against the PR base (or pre-push commit on direct push): deployed ones unchanged, no whole-table rewrite or blocking index in a release.
         env:
-          MIGRATION_BASE: ${{ github.event.pull_request.base.sha || github.sha }}
-        run: node scripts/check-migrations.ts --base "$MIGRATION_BASE"
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ -n "$PR_BASE" ]; then
+            MIGRATION_BASE="$PR_BASE"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            if ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              echo "Error: pre-push commit ${PUSH_BEFORE} is not available in git history; cannot check migrations safely." >&2
+              exit 1
+            fi
+            MIGRATION_BASE="$PUSH_BEFORE"
+          elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            MIGRATION_BASE="HEAD~1"
+          else
+            MIGRATION_BASE="HEAD"
+          fi
+          node scripts/check-migrations.ts --base "$MIGRATION_BASE"
       - name: PostgreSQL backup tools
         # 恢复测试需要与 PostgreSQL 17 服务匹配的客户端，不能依赖 runner 的默认版本。
         # 下载断线时重试：一次网络中断（curl 35、55）不该让整个检查失败、后面的测试都不跑。

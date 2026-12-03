@@ -6,9 +6,12 @@ import { hostname } from "node:os";
 import { promisify } from "node:util";
 import { audit } from "../audit.ts";
 import { sql } from "../db.ts";
+import { readHeartbeat } from "../operations/heartbeat.ts";
 
-type RunOwner = { host: string; platform: string; pid: number; birth: string | null };
+type RunOwner = { host: string; platform: string; pid: number; birth: string | null; role?: string };
 const exec = promisify(execFile);
+const processStartedAt = Date.now();
+export const DEFAULT_REPLACED_WORKER_GRACE_MS = 520_000;
 
 function processGone(pid: number): boolean {
   try { process.kill(pid, 0); return false; }
@@ -57,25 +60,60 @@ async function processBirth(pid: number): Promise<string | null | undefined> {
   return undefined;
 }
 
+let ownerRole: string | undefined;
 let owner: Promise<RunOwner> | undefined;
+let previousWorker: Promise<{ host: string; updatedAt: number } | null> | undefined;
+
+export function setRunOwnerRole(role: string | undefined): void {
+  ownerRole = role;
+  owner = undefined;
+  previousWorker = undefined;
+}
+
 export function runOwner(): Promise<RunOwner> {
-  return owner ??= processBirth(process.pid).then(birth => ({ host: hostname(), platform: process.platform, pid: process.pid, birth: birth ?? null }));
+  return owner ??= processBirth(process.pid).then(birth => ({
+    host: hostname(),
+    platform: process.platform,
+    pid: process.pid,
+    birth: birth ?? null,
+    ...(ownerRole ? { role: ownerRole } : {}),
+  }));
 }
 
 /** No age threshold: a live API, CLI or host task keeps its runs even across a worker restart. */
-export async function closeInterruptedRuns(): Promise<{ jobs: number; fetches: number }> {
+export async function closeInterruptedRuns(options?: { now?: number; replacedWorkerGraceMs?: number }): Promise<{ jobs: number; fetches: number }> {
   const local = await runOwner();
   if (!local.birth) return { jobs: 0, fetches: 0 };
+  const now = options?.now ?? Date.now();
+  const graceMs = options?.replacedWorkerGraceMs ?? DEFAULT_REPLACED_WORKER_GRACE_MS;
+  const liveHb = local.role === "worker" ? await readHeartbeat("worker") : null;
+  const prior = local.role === "worker"
+    ? await (previousWorker ??= Promise.resolve(
+        liveHb && liveHb.value.host !== local.host ? { host: liveHb.value.host, updatedAt: liveHb.updated_at.getTime() } : null))
+    : null;
   const owners = await sql<{ owner: RunOwner }[]>`
     SELECT DISTINCT detail->'owner' AS owner FROM (
       SELECT detail FROM job_runs WHERE status = 'running'
       UNION ALL SELECT detail FROM fetch_runs WHERE status = 'running'
-    ) r WHERE detail->'owner'->>'host' = ${local.host} AND detail->'owner'->>'platform' = ${local.platform}
-      AND detail->'owner'->>'birth' IS NOT NULL`;
+    ) r WHERE detail->'owner'->>'birth' IS NOT NULL
+      AND (
+        (detail->'owner'->>'host' = ${local.host} AND detail->'owner'->>'platform' = ${local.platform})
+        OR (${local.role === "worker"} AND detail->'owner'->>'host' IS DISTINCT FROM ${local.host} AND (
+          detail->'owner'->>'role' = 'worker'
+          OR (${prior !== null} AND detail->'owner'->>'host' = ${prior?.host ?? null})
+        ))
+      )`;
   const result = { jobs: 0, fetches: 0 };
   for (const { owner } of owners) {
-    const birth = await processBirth(owner.pid);
-    if (birth === undefined || birth === owner.birth) continue;
+    if (owner.host === local.host && owner.platform === local.platform) {
+      const birth = await processBirth(owner.pid);
+      if (birth === undefined || birth === owner.birth) continue;
+    } else {
+      if (liveHb && liveHb.value.host === owner.host && now - liveHb.updated_at.getTime() <= 2 * 60_000) continue;
+      const stalePrior = prior !== null && owner.host === prior.host && now - prior.updatedAt > 2 * 60_000;
+      const graceElapsed = now - processStartedAt >= graceMs;
+      if (!stalePrior && !graceElapsed) continue;
+    }
     const reason = "执行进程已退出，未记录完成；仅结束运行记录，不重跑业务";
     await sql.begin(async tx => {
       for (const table of ["job_runs", "fetch_runs"] as const) {

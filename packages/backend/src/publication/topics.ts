@@ -78,11 +78,29 @@ export function topicLinks(slugs: string[]): TopicLink[] {
   return slugs.map((s) => findTopic(s)).filter((t): t is Topic => !!t).map((t) => ({ slug: t.slug, name: t.name }));
 }
 
-/** The tags readers see that are a topic's own: a direction's or a form's, and the tag cards show for a company (never its subject tag). */
-const TAG_TOPIC = new Map(TOPICS.flatMap((t) => {
-  const shown = t.entityId ? [ENTITIES[t.entityId]?.displayTag ?? null] : t.tags;
-  return shown.flatMap((tag) => (tag ? [[tag, t.slug] as const] : []));
-}));
+const topicTokens = (s: string) => s.toLowerCase().split(/[\s/]+/).filter(Boolean);
+
+function tagMatchesTopic(tag: string, topic: Topic): boolean {
+  if (tag.toLowerCase() === topic.name.toLowerCase()) return true;
+  const nameTokens = new Set(topicTokens(topic.name));
+  return topicTokens(tag).some((token) => nameTokens.has(token));
+}
+
+/** The tags readers see that are a topic's own: a tag whose meaning matches the topic itself, and the tag cards show for a company (never its subject tag). */
+const tagCandidates = new Map<string, string[]>();
+for (const t of TOPICS) {
+  const shown = t.entityId
+    ? (ENTITIES[t.entityId]?.displayTag ? [ENTITIES[t.entityId]!.displayTag!] : [])
+    : t.tags.filter((tag) => tagMatchesTopic(tag, t));
+  for (const tag of shown) {
+    const slugs = tagCandidates.get(tag) ?? [];
+    slugs.push(t.slug);
+    tagCandidates.set(tag, slugs);
+  }
+}
+const TAG_TOPIC = new Map<string, string>(
+  [...tagCandidates.entries()].flatMap(([tag, slugs]) => (slugs.length === 1 ? [[tag, slugs[0]!] as const] : [])),
+);
 
 /** Of `tags`, each that is a topic's own, with that topic's slug: the topic's page covers what the tag names. */
 export function tagTopics(tags: string[]): Record<string, string> {

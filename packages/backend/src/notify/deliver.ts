@@ -73,7 +73,7 @@ async function sendDelivery(id: number, kind: string, url: string, message: unkn
   return { status: result.status };
 }
 
-export async function deliverContent(req: DeliveryRequest): Promise<Array<{ target: string; status: string }>> {
+export async function deliverContent(req: DeliveryRequest, now = new Date()): Promise<Array<{ target: string; status: string }>> {
   // A selected article may acquire a different fact after correction. Its own previous delivery
   // still counts, even when the dedupe key changes. Other kinds of push keep their own keys.
   const sentSubjects = req.subjectKind === "selected" ? [req.subjectId, ...(req.siblings ?? [])] : (req.siblings ?? []);
@@ -83,7 +83,7 @@ export async function deliverContent(req: DeliveryRequest): Promise<Array<{ targ
   for (const target of targets) {
     // The preceding target can take seconds to answer. Re-read before each send so a withdrawal,
     // silence or correction reaches mirrors as well as the first group.
-    const current = req.subjectKind === "selected" ? await selectedContent(req.subjectId) : null;
+    const current = req.subjectKind === "selected" ? await selectedContent(req.subjectId, now) : null;
     if (current && current.status !== "ready") break;
     const card = current?.card ?? req.card;
     const dingtalk = current?.dingtalk ?? req.dingtalk;

@@ -11,7 +11,7 @@ import { REPO_ROOT, config } from "@aihot/backend/config";
 import { applyPublicHeaders, etagMatches, sendTextWithEtag } from "../http/respond.ts";
 import { loadSitemap } from "@aihot/backend/publication/sitemap";
 import { llmsTxt, loadLlmsAvailability } from "@aihot/backend/publication/llms";
-import { loadContact } from "@aihot/backend/site/contact";
+import { loadContact, packCodeFile } from "@aihot/backend/site/contact";
 
 const PUBLIC = path.join(REPO_ROOT, "site/public");
 /** The site's brand files (site/brand/), and how long its icons are cached. */
@@ -165,7 +165,13 @@ export function registerStatic(app: FastifyInstance) {
     const hashed = /-[0-9a-f]{8}\./.test(file);
     const cacheControl = hashed ? "public, max-age=31536000, immutable" : "public, max-age=3600";
     const uploaded = path.join(config.dataDir, "uploads", file);
-    const target = (await stat(uploaded).then(() => true, () => false)) ? uploaded : path.join(BRAND, "contact", file);
+    const packed = path.join(BRAND, "contact", file);
+    let target = (await stat(uploaded).then(() => true, () => false)) ? uploaded : packed;
+    if (target === packed && !(await stat(packed).then(() => true, () => false))) {
+      const legacy = /^(wechat|feishu)\.(png|jpg|jpeg|webp)$/.exec(file);
+      const fallback = legacy ? packCodeFile(legacy[1] as "wechat" | "feishu") : null;
+      if (fallback) target = path.join(BRAND, "contact", fallback);
+    }
     return sendFile(req, reply, target, { cacheControl });
   });
 }

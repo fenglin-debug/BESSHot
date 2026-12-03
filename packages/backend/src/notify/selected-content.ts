@@ -27,6 +27,7 @@ interface Row {
   timeline_at: Date;
   published_at: Date | null;
   discovered_at: Date;
+  visible_after: Date | null;
   backfill: boolean;
   fact_id: number | null;
   silent: boolean;
@@ -94,11 +95,12 @@ function wecom(r: Row): { markdown: string } {
 
 export async function selectedContent(articleId: string, now = new Date()): Promise<
   | { status: "ready"; article: Row; card: ReturnType<typeof card>; dingtalk: ReturnType<typeof dingtalk>; wecom: ReturnType<typeof wecom> }
+  | { status: "retry"; after: Date; reason: string }
   | { status: "skipped"; reason: string }
 > {
   const [r] = await sql<Row[]>`
     SELECT p.article_id, p.selected, p.visibility, p.title, p.summary, p.reason, p.category, s.name AS source_name, s.tier AS source_tier, p.url,
-           p.timeline_at, p.published_at, p.discovered_at, p.backfill, p.fact_id,
+           p.timeline_at, p.published_at, p.discovered_at, p.visible_after, p.backfill, p.fact_id,
            coalesce((o.fields->>'silent')::boolean, false) AS silent
     FROM publications p JOIN sources s ON s.id = p.source_id LEFT JOIN editorial_overrides o ON o.article_id = p.article_id
     WHERE p.article_id = ${articleId}`;
@@ -107,6 +109,8 @@ export async function selectedContent(articleId: string, now = new Date()): Prom
   if (!r.published_at) return { status: "skipped", reason: "unknown publication time" };
   if (!PUSH_TIERS.includes(r.source_tier)) return { status: "skipped", reason: "not a first-party source" };
   if (r.backfill || now.getTime() - r.timeline_at.getTime() > MAX_AGE_MS) return { status: "skipped", reason: "not live" };
+  if (!r.visible_after) return { status: "skipped", reason: "not released" };
+  if (r.visible_after > now) return { status: "retry", after: new Date(r.visible_after.getTime() + 5_000), reason: "release gate" };
 
   return { status: "ready", article: r, card: card(r), dingtalk: dingtalk(r), wecom: wecom(r) };
 }

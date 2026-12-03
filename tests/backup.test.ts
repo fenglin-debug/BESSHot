@@ -51,6 +51,7 @@ beforeEach(async () => {
   config.dataDir = await mkdtemp(path.join(tmpdir(), "aihot-backup-files-"));
   roots.push(config.dataDir);
   objects.clear();
+  await sql`DELETE FROM feedback`;
 });
 after(async () => {
   globalThis.fetch = originalFetch;
@@ -197,7 +198,7 @@ test("unreadable nested directories still ship the database and fail the attachm
   } finally { await chmod(directory, 0o700); }
 });
 
-async function withPackingFailures(failures: number, action: (count: () => Promise<number>) => Promise<void>) {
+async function withPackingFailures(failures: number, action: (count: () => Promise<number>) => Promise<void>, opts?: { corruptTarget?: boolean }) {
   const bin = path.join(config.dataDir, "test-bin");
   await mkdir(bin);
   const countFile = path.join(bin, "count");
@@ -209,10 +210,20 @@ n=0
 if [ -f "$BACKUP_TEST_COUNT" ]; then n=$(cat "$BACKUP_TEST_COUNT"); fi
 n=$((n+1))
 printf '%s' "$n" > "$BACKUP_TEST_COUNT"
-if [ "$n" -le "$BACKUP_TEST_FAILURES" ]; then echo 'fictional packing failure' >&2; exit 2; fi
+if [ "$n" -le "$BACKUP_TEST_FAILURES" ]; then
+  if [ "$BACKUP_TEST_CORRUPT" = "1" ] && [ -n "$2" ]; then printf 'corrupt-partial' > "$2"; fi
+  echo 'fictional packing failure' >&2
+  exit 2
+fi
 exec "$BACKUP_TEST_TAR" "$@"
 `, { mode: 0o755 });
-  const replacement = { PATH: `${bin}:${process.env.PATH}`, BACKUP_TEST_COUNT: countFile, BACKUP_TEST_FAILURES: String(failures), BACKUP_TEST_TAR: realTar };
+  const replacement = {
+    PATH: `${bin}:${process.env.PATH}`,
+    BACKUP_TEST_COUNT: countFile,
+    BACKUP_TEST_FAILURES: String(failures),
+    BACKUP_TEST_TAR: realTar,
+    BACKUP_TEST_CORRUPT: opts?.corruptTarget ? "1" : "0",
+  };
   const previous = Object.fromEntries(Object.keys(replacement).map(key => [key, process.env[key]]));
   Object.assign(process.env, replacement);
   try { await action(async () => Number(await readFile(countFile, "utf8"))); }
@@ -378,4 +389,253 @@ test("a real dump preserves libpq query parameter escaping", async () => {
   config.databaseUrl = `${originalUrl}${originalUrl.includes("?") ? "&" : "?"}options=-c%20statement_timeout%3D0&application_name=fictional%2Bbackup`;
   try { assert.equal((await runBackup(NOW)).uploaded, true); }
   finally { config.databaseUrl = originalUrl; }
+});
+
+test("packing failure after a complete prior backup preserves yesterday's paired dump and archive for restore", async () => {
+  const day1 = new Date("2026-11-02T04:00:00Z");
+  const day2 = new Date("2026-11-03T04:00:00Z");
+  const content = `Paired backup day1 ${T}`;
+  const { id } = await submitFeedback({ content, screenshot: { mime: "image/png", data: PNG }, ip: "203.0.113.221", userAgent: `test-${T}` });
+  const [fbRow] = await sql<{ screenshot_key: string }[]>`SELECT screenshot_key FROM feedback WHERE id = ${id}`;
+  const uploadBytes = Buffer.from("day1-upload-bytes");
+  await save("uploads/day1.bin", uploadBytes);
+  assert.equal((await runBackup(day1)).uploaded, true);
+
+  await save("uploads/day2.bin", Buffer.from("day2-upload-bytes"));
+  await withPackingFailures(2, async count => {
+    await assert.rejects(runBackup(day2), /database backed up, but the file archive failed: fictional packing failure/);
+    assert.equal(await count(), 2);
+  }, { corruptTarget: true });
+
+  const backupDir = path.join(config.dataDir, "backups");
+  assert.deepEqual((await readdir(backupDir)).sort(), [`${stem}-202611020400.dump`, `${stem}-files-202611020400.tar.gz`].sort());
+
+  const destination = await mkdtemp(path.join(tmpdir(), "aihot-backup-day1-"));
+  roots.push(destination);
+  const restoredData = path.join(destination, "data");
+  await mkdir(restoredData);
+  await run("tar", ["-xzf", path.join(backupDir, `${stem}-files-202611020400.tar.gz`), "-C", restoredData]);
+
+  const dbName = `${new URL(config.databaseUrl).pathname.slice(1)}_pair_test`;
+  assert.match(dbName, /^[a-z0-9_]+_test$/);
+  await sql.unsafe(`CREATE DATABASE "${dbName}"`);
+  databases.add(dbName);
+  const restoredUrl = new URL(config.databaseUrl);
+  restoredUrl.pathname = `/${dbName}`;
+  await run("pg_restore", ["--exit-on-error", "--no-owner", "--dbname", restoredUrl.href, path.join(backupDir, `${stem}-202611020400.dump`)], { maxBuffer: 16 * 1024 * 1024 });
+
+  await run(process.execPath, ["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    import { readFile } from "node:fs/promises";
+    import path from "node:path";
+    import { feedbackScreenshot } from "@aihot/backend/admin/feedback";
+    import { closeDb, sql } from "@aihot/backend/db";
+    try {
+      const [row] = await sql\`SELECT content, screenshot_key FROM feedback WHERE id = \${Number(process.env.RESTORED_ID)}\`;
+      assert.equal(row.content, process.env.RESTORED_CONTENT);
+      assert.equal(row.screenshot_key, process.env.RESTORED_KEY);
+      const file = await feedbackScreenshot(Number(process.env.RESTORED_ID));
+      assert.ok(file);
+      assert.deepEqual(await readFile(file), Buffer.from(process.env.RESTORED_BYTES, "base64"));
+      assert.deepEqual(await readFile(path.join(process.env.AIHOT_DATA_DIR, "uploads/day1.bin")), Buffer.from("day1-upload-bytes"));
+    } finally { await closeDb(); }
+  `], {
+    cwd: path.resolve(import.meta.dirname, ".."),
+    env: {
+      ...process.env,
+      DATABASE_URL: restoredUrl.href,
+      AIHOT_DATA_DIR: restoredData,
+      RESTORED_ID: String(id),
+      RESTORED_CONTENT: content,
+      RESTORED_KEY: fbRow!.screenshot_key,
+      RESTORED_BYTES: PNG.toString("base64"),
+    },
+  });
+});
+
+test("with Feishu forwarding enabled, backup keeps DB-referenced local screenshots and excludes orphans", async (t) => {
+  const prevEnabled = process.env.FEISHU_INTERNAL_ENABLED;
+  const prevChat = process.env.FEISHU_INTERNAL_CHAT_ID;
+  t.after(() => {
+    if (prevEnabled === undefined) delete process.env.FEISHU_INTERNAL_ENABLED;
+    else process.env.FEISHU_INTERNAL_ENABLED = prevEnabled;
+    if (prevChat === undefined) delete process.env.FEISHU_INTERNAL_CHAT_ID;
+    else process.env.FEISHU_INTERNAL_CHAT_ID = prevChat;
+  });
+
+  process.env.FEISHU_INTERNAL_ENABLED = "false";
+  const { id } = await submitFeedback({ content: `Local shot kept ${T}`, screenshot: { mime: "image/png", data: PNG }, ip: "203.0.113.222", userAgent: `test-${T}` });
+  const [fbRow] = await sql<{ screenshot_key: string }[]>`SELECT screenshot_key FROM feedback WHERE id = ${id}`;
+  const keptName = fbRow!.screenshot_key.slice("local:".length);
+  await save("feedback-screenshots/orphan-unreferenced.png");
+
+  process.env.FEISHU_INTERNAL_ENABLED = "true";
+  process.env.FEISHU_INTERNAL_CHAT_ID = "oc_test";
+  const summary = await runBackup(NOW);
+  assert.equal(summary.uploaded, true);
+
+  const { data } = await extractSavedFiles();
+  assert.deepEqual(await readdir(path.join(data, "feedback-screenshots")), [keptName]);
+  assert.deepEqual(await readFile(path.join(data, "feedback-screenshots", keptName)), PNG);
+});
+
+test("mid-dump Feishu transfer preserves the snapshot screenshot in both dump and archive", async (t) => {
+  const prevEnabled = process.env.FEISHU_INTERNAL_ENABLED;
+  const prevChat = process.env.FEISHU_INTERNAL_CHAT_ID;
+  const prevAppId = process.env.FEISHU_APP_ID;
+  const prevSecret = process.env.FEISHU_APP_SECRET;
+  const prevPath = process.env.PATH;
+  t.after(() => {
+    if (prevEnabled === undefined) delete process.env.FEISHU_INTERNAL_ENABLED;
+    else process.env.FEISHU_INTERNAL_ENABLED = prevEnabled;
+    if (prevChat === undefined) delete process.env.FEISHU_INTERNAL_CHAT_ID;
+    else process.env.FEISHU_INTERNAL_CHAT_ID = prevChat;
+    if (prevAppId === undefined) delete process.env.FEISHU_APP_ID;
+    else process.env.FEISHU_APP_ID = prevAppId;
+    if (prevSecret === undefined) delete process.env.FEISHU_APP_SECRET;
+    else process.env.FEISHU_APP_SECRET = prevSecret;
+    process.env.PATH = prevPath;
+  });
+
+  process.env.FEISHU_INTERNAL_ENABLED = "false";
+  const { id } = await submitFeedback({ content: `Mid-dump transfer ${T}`, screenshot: { mime: "image/png", data: PNG }, ip: "203.0.113.223", userAgent: `test-${T}` });
+  const [before] = await sql<{ screenshot_key: string }[]>`SELECT screenshot_key FROM feedback WHERE id = ${id}`;
+  assert.match(before!.screenshot_key, /^local:/);
+
+  process.env.FEISHU_INTERNAL_ENABLED = "true";
+  process.env.FEISHU_INTERNAL_CHAT_ID = "oc_test";
+  process.env.FEISHU_APP_ID = "test-app";
+  process.env.FEISHU_APP_SECRET = "test-secret";
+
+  const realDump = (await run("sh", ["-c", "command -v pg_dump"])).stdout.trim();
+  const repoRoot = path.resolve(import.meta.dirname, "..");
+  const binDir = path.join(config.dataDir, "mid-dump-bin");
+  await mkdir(binDir, { recursive: true });
+  const helperScript = path.join(binDir, "transfer.mjs");
+  const { pathToFileURL } = await import("node:url");
+  const backendFile = (rel: string) => JSON.stringify(pathToFileURL(path.join(repoRoot, "packages/backend/src", rel)).href);
+  await writeFile(helperScript, `
+import { config } from ${backendFile("config.ts")};
+import { closeDb } from ${backendFile("db.ts")};
+import { forwardFeedbackToFeishu } from ${backendFile("operations/feedback.ts")};
+config.dataDir = process.env.MID_DUMP_DATA_DIR;
+globalThis.fetch = async (input) => {
+  const url = String(input);
+  if (url.endsWith("/auth/v3/tenant_access_token/internal")) return Response.json({ code: 0, tenant_access_token: "t", expire: 7200 });
+  if (url.endsWith("/im/v1/images")) return Response.json({ code: 0, data: { image_key: "img_mid_dump" } });
+  if (url.includes("/im/v1/messages")) return Response.json({ code: 0, data: { message_id: "m_mid" } });
+  throw new Error("unexpected fetch: " + url);
+};
+await forwardFeedbackToFeishu(Number(process.env.MID_DUMP_FB_ID));
+await closeDb();
+`);
+  await writeFile(path.join(binDir, "pg_dump"), `#!/bin/sh
+(cd ${JSON.stringify(repoRoot)} && exec ${JSON.stringify(process.execPath)} ${JSON.stringify(helperScript)}) || exit 1
+exec ${JSON.stringify(realDump)} "$@"
+`, { mode: 0o755 });
+  process.env.PATH = `${binDir}:${prevPath}`;
+  process.env.MID_DUMP_FB_ID = String(id);
+  process.env.MID_DUMP_DATA_DIR = config.dataDir;
+  try {
+    const summary = await runBackup(NOW);
+    assert.equal(summary.uploaded, true);
+  } finally {
+    delete process.env.MID_DUMP_FB_ID;
+    delete process.env.MID_DUMP_DATA_DIR;
+  }
+
+  const [liveAfter] = await sql<{ screenshot_key: string }[]>`SELECT screenshot_key FROM feedback WHERE id = ${id}`;
+  assert.equal(liveAfter!.screenshot_key, "feishu:img_mid_dump");
+
+  const destination = await mkdtemp(path.join(tmpdir(), "aihot-mid-dump-"));
+  roots.push(destination);
+  const dumpPath = path.join(destination, "mid.dump");
+  await writeFile(dumpPath, objects.get(`monthly/${stem}-202611010400.dump`)!);
+  const { data } = await extractSavedFiles();
+  const dbName = `${new URL(config.databaseUrl).pathname.slice(1)}_mid_test`;
+  await sql.unsafe(`CREATE DATABASE "${dbName}"`);
+  databases.add(dbName);
+  const restoredUrl = new URL(config.databaseUrl);
+  restoredUrl.pathname = `/${dbName}`;
+  await run("pg_restore", ["--exit-on-error", "--no-owner", "--dbname", restoredUrl.href, dumpPath], { maxBuffer: 16 * 1024 * 1024 });
+
+  await run(process.execPath, ["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    import { readFeedbackScreenshot } from "@aihot/backend/admin/feedback";
+    import { closeDb, sql } from "@aihot/backend/db";
+    try {
+      const [row] = await sql\`SELECT screenshot_key FROM feedback WHERE id = \${Number(process.env.RESTORED_ID)}\`;
+      assert.equal(row.screenshot_key, process.env.RESTORED_KEY);
+      const shot = await readFeedbackScreenshot(Number(process.env.RESTORED_ID));
+      assert.deepEqual(shot, Buffer.from(process.env.RESTORED_BYTES, "base64"));
+    } finally { await closeDb(); }
+  `], {
+    cwd: path.resolve(import.meta.dirname, ".."),
+    env: { ...process.env, DATABASE_URL: restoredUrl.href, AIHOT_DATA_DIR: data, RESTORED_ID: String(id), RESTORED_KEY: before!.screenshot_key, RESTORED_BYTES: PNG.toString("base64") },
+  });
+});
+
+test("missing referenced local screenshot fails backup and preserves prior backup pair", async (t) => {
+  const prevEnabled = process.env.FEISHU_INTERNAL_ENABLED;
+  const prevChat = process.env.FEISHU_INTERNAL_CHAT_ID;
+  t.after(() => {
+    if (prevEnabled === undefined) delete process.env.FEISHU_INTERNAL_ENABLED;
+    else process.env.FEISHU_INTERNAL_ENABLED = prevEnabled;
+    if (prevChat === undefined) delete process.env.FEISHU_INTERNAL_CHAT_ID;
+    else process.env.FEISHU_INTERNAL_CHAT_ID = prevChat;
+  });
+
+  const day1 = new Date("2026-11-04T04:00:00Z");
+  const day2 = new Date("2026-11-05T04:00:00Z");
+  await save("uploads/day1-missing-test.bin", Buffer.from("ok"));
+  assert.equal((await runBackup(day1)).uploaded, true);
+
+  process.env.FEISHU_INTERNAL_ENABLED = "false";
+  const { id } = await submitFeedback({ content: `Missing shot ${T}`, screenshot: { mime: "image/png", data: PNG }, ip: "203.0.113.224", userAgent: `test-${T}` });
+  const [fbRow] = await sql<{ screenshot_key: string }[]>`SELECT screenshot_key FROM feedback WHERE id = ${id}`;
+  await rm(path.join(config.dataDir, "feedback-screenshots", fbRow!.screenshot_key.slice("local:".length)));
+
+  process.env.FEISHU_INTERNAL_ENABLED = "true";
+  process.env.FEISHU_INTERNAL_CHAT_ID = "oc_test";
+  await assert.rejects(runBackup(day2), /missing referenced feedback screenshot/);
+  const [row] = await sql`SELECT value FROM settings WHERE key = 'backup.last'`;
+  assert.equal(row!.value.uploaded, false);
+  assert.deepEqual((await readdir(path.join(config.dataDir, "backups"))).sort(), [`${stem}-202611040400.dump`, `${stem}-files-202611040400.tar.gz`].sort());
+});
+
+test("same-minute backup retry failure preserves the first verified dump and archive", async () => {
+  await save("feedback-screenshots/same-minute.png");
+  assert.equal((await runBackup(NOW)).uploaded, true);
+  const backupDir = path.join(config.dataDir, "backups");
+  const expectedFiles = [`${stem}-202611010400.dump`, `${stem}-files-202611010400.tar.gz`].sort();
+  assert.deepEqual((await readdir(backupDir)).sort(), expectedFiles);
+  const firstDump = await readFile(path.join(backupDir, `${stem}-202611010400.dump`));
+  const firstTar = await readFile(path.join(backupDir, `${stem}-files-202611010400.tar.gz`));
+
+  await withPackingFailures(2, async (count) => {
+    await assert.rejects(runBackup(NOW), /database backed up, but the file archive failed: fictional packing failure/);
+    assert.equal(await count(), 2);
+  }, { corruptTarget: true });
+
+  assert.deepEqual((await readdir(backupDir)).sort(), expectedFiles);
+  assert.deepEqual(await readFile(path.join(backupDir, `${stem}-202611010400.dump`)), firstDump);
+  assert.deepEqual(await readFile(path.join(backupDir, `${stem}-files-202611010400.tar.gz`)), firstTar);
+});
+
+test("object store upload failure preserves the previous local backup pair", async () => {
+  const day1 = new Date("2026-11-06T04:00:00Z");
+  const day2 = new Date("2026-11-07T04:00:00Z");
+  await save("uploads/keep-on-403.bin", Buffer.from("v1"));
+  assert.equal((await runBackup(day1)).uploaded, true);
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("AccessDenied", { status: 403 })) as typeof fetch;
+  try {
+    await save("uploads/keep-on-403.bin", Buffer.from("v2"));
+    await assert.rejects(runBackup(day2), /HTTP 403/);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  assert.deepEqual((await readdir(path.join(config.dataDir, "backups"))).sort(), [`${stem}-202611060400.dump`, `${stem}-files-202611060400.tar.gz`].sort());
 });

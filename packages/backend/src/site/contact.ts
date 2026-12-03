@@ -5,7 +5,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { ABOUT } from "@aihot/site";
-import { REPO_ROOT } from "../config.ts";
+import { config, REPO_ROOT } from "../config.ts";
 import { sql } from "../db.ts";
 import { proxiedImage } from "../media/imgproxy.ts";
 
@@ -16,17 +16,41 @@ export interface ContactSettings {
 
 const PACK_CODES = path.join(REPO_ROOT, "site/brand/contact");
 
+/** The packed QR filename for a slot in site/brand/contact/, or null when absent. */
+export function packCodeFile(slot: "wechat" | "feishu"): string | null {
+  return existsSync(PACK_CODES)
+    ? readdirSync(PACK_CODES).sort().find((f) => f.startsWith(`qr-${slot}`) && /^[\w.-]+\.(png|jpe?g|webp)$/.test(f)) ?? null
+    : null;
+}
+
 /** The pack's code for a slot, served under /contact/; none when the pack ships no such file. */
 function packCode(slot: "wechat" | "feishu"): string | null {
-  const file = existsSync(PACK_CODES) ? readdirSync(PACK_CODES).sort().find((f) => f.startsWith(`qr-${slot}`) && /^[\w.-]+\.(png|jpe?g|webp)$/.test(f)) : undefined;
+  const file = packCodeFile(slot);
   return file ? `/contact/${file}` : null;
 }
 
 const DEFAULTS: ContactSettings = { wechatQr: packCode("wechat"), feishuQr: packCode("feishu") };
 
+function normalizeContactQr(slot: "wechat" | "feishu", value: string | null | undefined): string | null {
+  if (value === undefined) return DEFAULTS[`${slot}Qr`];
+  if (value === null) return null;
+  const legacy = /^\/contact\/(wechat|feishu)\.(png|jpe?g|webp)$/.exec(value);
+  if (legacy && legacy[1] === slot) {
+    const file = value.slice("/contact/".length);
+    if (!existsSync(path.join(config.dataDir, "uploads", file)) && !existsSync(path.join(PACK_CODES, file))) {
+      return DEFAULTS[`${slot}Qr`];
+    }
+  }
+  return value;
+}
+
 export async function loadContact(): Promise<ContactSettings> {
   const [row] = await sql<{ value: Partial<ContactSettings> }[]>`SELECT value FROM settings WHERE key = 'contact_qr'`;
-  return { ...DEFAULTS, ...(row?.value ?? {}) };
+  const stored = row?.value ?? {};
+  return {
+    wechatQr: normalizeContactQr("wechat", stored.wechatQr),
+    feishuQr: normalizeContactQr("feishu", stored.feishuQr),
+  };
 }
 
 /** Saves about-page contact QR paths into settings (`contact_qr`). */

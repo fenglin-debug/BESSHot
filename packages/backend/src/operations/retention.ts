@@ -7,7 +7,7 @@ import path from "node:path";
 import { config } from "../config.ts";
 import { sql } from "../db.ts";
 import { READING_DAYS, RECALL_DAYS } from "../events/recall.ts";
-import { expireFeedbackBans, feedbackScreenshotsDir, pruneFeedbackSubmissionState, screenshotsForwarded } from "./feedback.ts";
+import { expireFeedbackBans, feedbackScreenshotsDir, pruneFeedbackSubmissionState, referencedLocalScreenshots, removeFeedbackScreenshotFile, screenshotsForwarded } from "./feedback.ts";
 import { serverModules } from "../modules.ts";
 import { pruneAcceptedAgentEvents } from "../notify/agent.ts";
 import { pruneExpiredEmbeddings } from "../providers/embeddings.ts";
@@ -19,8 +19,14 @@ const DERIVED_CACHE_DAYS = 7;
 /** Settled receipts keep raw provider payloads for two months of review before compacting to a marker. */
 const RECEIPT_PAYLOAD_DAYS = 60;
 
-/** Removes files under `dir` last written more than `maxAgeMs` ago. */
-async function removeOlderThan(dir: string, maxAgeMs: number, now: number): Promise<number> {
+/** Removes files under `dir` last written more than `maxAgeMs` ago, keeping any filename listed in `keep`. */
+async function removeOlderThan(
+  dir: string,
+  maxAgeMs: number,
+  now: number,
+  keep?: ReadonlySet<string>,
+  removeFile: (file: string) => Promise<void> = (p) => unlink(p).catch(() => {}),
+): Promise<number> {
   let removed = 0;
   const walk = async (d: string): Promise<void> => {
     const entries = await readdir(d, { withFileTypes: true }).catch(() => []);
@@ -30,9 +36,10 @@ async function removeOlderThan(dir: string, maxAgeMs: number, now: number): Prom
         await walk(p);
         continue;
       }
+      if (keep?.has(e.name)) continue;
       const info = await stat(p).catch(() => null);
       if (info && now - info.mtimeMs > maxAgeMs) {
-        await unlink(p).catch(() => {});
+        await removeFile(p);
         removed += 1;
       }
     }
@@ -57,9 +64,12 @@ export async function dailyRetention(now = new Date()) {
   // the month is handed over once more, which is wanted.
   const deletedAgentEvents = await pruneAcceptedAgentEvents(new Date(now.getTime() - monthMs));
   // Feedback screenshots that only wait to be forwarded (the database then keeps just the Feishu image
-  // key). The forwarding sweep gives up after a week; anything older is removed, whether or not
-  // forwarding ever ran for it. Without the internal chat they are the screenshots themselves and stay.
-  const deletedScreenshots = screenshotsForwarded() ? await removeOlderThan(feedbackScreenshotsDir(), 8 * DAY_MS, now.getTime()) : 0;
+  // key). Unreferenced leftover files older than 8 days are removed; any file still referenced by a
+  // `local:` row in the database stays until forwarded to Feishu or erased. Without the internal chat
+  // they are the screenshots themselves and stay.
+  const deletedScreenshots = screenshotsForwarded()
+    ? await removeOlderThan(feedbackScreenshotsDir(), 8 * DAY_MS, now.getTime(), await referencedLocalScreenshots(), removeFeedbackScreenshotFile)
+    : 0;
   // Derived caches (proxied images, share cards and posters) are rebuilt on demand.
   const prunedCache = (await removeOlderThan(path.join(config.dataDir, "imgcache"), derivedCacheMs, now.getTime())) + (await removeOlderThan(path.join(config.dataDir, "ogcache"), derivedCacheMs, now.getTime()));
   const prunedReceiptPayloads = await pruneCompletedReceiptResponses(new Date(now.getTime() - RECEIPT_PAYLOAD_DAYS * DAY_MS));
