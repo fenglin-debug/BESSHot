@@ -1,7 +1,7 @@
 // First-party site API (/api/site/*). Not a public API: it may evolve with the website,
 // but it is served from the same public read layer as v1, RSS and MCP.
 import type { MentionTarget } from "./mentions.ts";
-import type { CategoryKey, ChannelKey } from "./taxonomy.ts";
+import type { CategoryKey, ChannelKey, RegionFilterKey } from "./taxonomy.ts";
 
 export interface SourceRef {
   /** Stable canonical source id (`sources.id`); optional for legacy/unbacked citations. */
@@ -130,6 +130,7 @@ export interface TimelineFilters {
   channel: ChannelKey;
   category: CategoryKey | null;
   tag: string | null;
+  region?: RegionFilterKey | null;
 }
 
 export interface TimelineResponse {

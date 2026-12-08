@@ -4,7 +4,7 @@
 // whole-company alias expansion, English copy lookup with instant withdrawal invalidation, virtual `now`
 // clocks, and immediate visibility of direct SQL edits in test suites.
 import { ENGLISH } from "@aihot/contracts/english";
-import { CATEGORY_KEYS, PUBLIC_API_CATEGORY_KEYS, toPublicApiCategory, type PublicApiCategoryKey } from "@aihot/contracts/taxonomy";
+import { CATEGORY_KEYS, PUBLIC_API_CATEGORY_KEYS, regionFilterTags, toPublicApiCategory, type PublicApiCategoryKey } from "@aihot/contracts/taxonomy";
 import type { TimelineFilters } from "@aihot/contracts/site";
 import { sql, type Db } from "../db.ts";
 
@@ -994,6 +994,7 @@ function matchesTimelineFilters(c: Corpus, pub: PubMeta, f: TimelineFilters): bo
   }
   if (f.category && pub.category !== f.category) return false;
   if (f.tag && !pub.tags.includes(f.tag)) return false;
+  if (f.region && !regionFilterTags(f.region).some((tag) => pub.tags.includes(tag))) return false;
   return true;
 }
 

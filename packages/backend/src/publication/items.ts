@@ -1,6 +1,6 @@
 // Public read layer, item level. Every exit (site API, v1, RSS, MCP, sitemap) reads
 // items through these columns and views; which rows are public is decided by scope.ts.
-import { CATEGORY_KEYS, toPublicApiCategory, type CategoryKey, type ChannelKey, type PublicApiCategoryKey } from "@aihot/contracts/taxonomy";
+import { CATEGORY_KEYS, regionFilterTags, toPublicApiCategory, type CategoryKey, type ChannelKey, type PublicApiCategoryKey, type RegionFilterKey } from "@aihot/contracts/taxonomy";
 import { STORY_INDEX_MIN_SOURCES, type FeedItemSummary, type ItemSummary, type MediaView, type XPostView } from "@aihot/contracts/site";
 import { itemUrl } from "./links.ts";
 import { POLICY, SITE } from "@aihot/site";
@@ -140,6 +140,11 @@ export function publicCategoryCondition(category: PublicApiCategoryKey | null | 
 export function tagCondition(tag: string | null | undefined) {
   if (!tag) return sql``;
   return sql`AND p.tags @> ${[tag]}::text[]`;
+}
+
+export function regionCondition(region: RegionFilterKey | null | undefined) {
+  if (!region) return sql``;
+  return sql`AND p.tags && ${[...regionFilterTags(region)]}::text[]`;
 }
 
 function mediaView(m: Record<string, any>, mode: "card" | "thumb" | "full" = "thumb", responsive = false): MediaView | null {

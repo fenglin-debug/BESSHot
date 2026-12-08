@@ -34,7 +34,7 @@ after(async () => {
 });
 
 let n = 0;
-async function report(source: string, opts: { selected: boolean; hoursAgo: number; subjects?: string[]; title?: string }) {
+async function report(source: string, opts: { selected: boolean; hoursAgo: number; subjects?: string[]; title?: string; category?: string; tags?: string[] }) {
   n += 1;
   const at = new Date(Date.now() - opts.hoursAgo * 3600_000);
   const { articleId } = await upsertMaterial({
@@ -42,7 +42,7 @@ async function report(source: string, opts: { selected: boolean; hoursAgo: numbe
   });
   await sql`UPDATE articles SET discovered_at = ${at}, timeline_at = ${at} WHERE id = ${articleId}`;
   await sql`INSERT INTO analyses (article_id, input_revision, origin, relevance, category, title_zh, summary_zh, score, selected, subjects, tags)
-            VALUES (${articleId}, 1, 'rule', 'pass', 'ai-models', ${opts.title ?? `标题${n}-${T}`}, ${`摘要${n}-${T}`}, 80, ${opts.selected}, ${opts.subjects ?? []}, ${[`t-${T}`]})`;
+            VALUES (${articleId}, 1, 'rule', 'pass', ${opts.category ?? "policy"}, ${opts.title ?? `标题${n}-${T}`}, ${`摘要${n}-${T}`}, 80, ${opts.selected}, ${opts.subjects ?? []}, ${[`t-${T}`, ...(opts.tags ?? [])]})`;
   return articleId;
 }
 
@@ -125,4 +125,29 @@ test("what only looks like a list stays text", () => {
   assert.equal(textToHtml("1. 安装依赖\n\n- npm install\n\n2. 启动服务"), "<p>1. 安装依赖</p><p>- npm install</p><p>2. 启动服务</p>");
   assert.equal(textToHtml("1. 安装依赖\n- npm install\n2. 启动服务"), "<p>1. 安装依赖<br>- npm install<br>2. 启动服务</p>");
   assert.equal(textToHtml("1. a\n2. b\n- c\n- d"), "<ol><li>a</li><li>b</li></ol><ul><li>c</li><li>d</li></ul>");
+});
+
+test("site API validates region parameter and filters timeline and pool consistently", async () => {
+  const regTag = `regapi-${T}`;
+  const ukTender = await report(OFFICIAL, { selected: true, hoursAgo: 1, category: "tenders", tags: [regTag, "英国"], title: `英国招标 ${T}` });
+  const usPolicy = await report(MEDIA, { selected: true, hoursAgo: 2, category: "policy", tags: [regTag, "美国"], title: `美国政策 ${T}` });
+  for (const id of [ukTender, usPolicy]) await publishArticle(id, { releasedAt: new Date(Date.now() - 60_000) });
+
+  for (const bad of ["/api/site/timeline?region=mars", "/api/site/pool?region=mars", "/api/site/groups/any-fact/reports?region=mars"]) {
+    const res = await app.inject({ method: "GET", url: bad });
+    assert.equal(res.statusCode, 400, bad);
+    assert.equal(res.json().code, "invalid_request", bad);
+  }
+
+  const tl = await app.inject({ method: "GET", url: `/api/site/timeline?tag=${encodeURIComponent(regTag)}&region=europe` });
+  assert.equal(tl.statusCode, 200);
+  const tlBody = tl.json();
+  assert.equal(tlBody.filters.region, "europe");
+  assert.equal(tlBody.hot, null);
+  assert.deepEqual(tlBody.cards.map((c: { item: { id: string } }) => c.item.id), [ukTender]);
+
+  const pool = await app.inject({ method: "GET", url: `/api/site/pool?tag=${encodeURIComponent(regTag)}&category=tenders&region=europe` });
+  assert.equal(pool.statusCode, 200);
+  assert.equal(pool.json().filters.region, "europe");
+  assert.deepEqual(pool.json().items.map((i: { id: string }) => i.id), [ukTender]);
 });

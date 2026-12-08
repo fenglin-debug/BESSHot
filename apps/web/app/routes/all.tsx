@@ -8,8 +8,8 @@ import { ENGLISH } from "@aihot/contracts/english";
 import { beijingTime } from "@aihot/contracts/time";
 import { cachedPage, loadOr404, pagePathname } from "../lib/api.server";
 import { pageReuse } from "../lib/page-reuse";
-import { feedListPath, filterParams, hasFeedFilters, itemListLd, listPath, pageMeta, readFilters } from "../lib/seo";
-import { ActiveFilters, CategoryTabs, FeedBar, FilterButton, SearchField, TagClear } from "../features/feed/Filters";
+import { feedListPath, filterKeep, filterParams, hasFeedFilters, itemListLd, listPath, pageMeta, readFilters } from "../lib/seo";
+import { ActiveFilters, CategoryTabs, FeedBar, FilterButton, RegionTabs, SearchField, TagClear } from "../features/feed/Filters";
 import { PillTabs } from "../components/ui/Tabs";
 import { DayList, Pagination } from "../features/feed/DayList";
 import { EmptyState } from "../components/ui/Page";
@@ -61,8 +61,8 @@ export function meta({ loaderData, location }: Route.MetaArgs) {
     locale,
     title,
     description: t(
-      `${SITE.name} 收录的${subjectAfter("全部", "相关动态")}，可按频道、类别与标签筛选，支持中英文搜索。`,
-      `Every ${SITE.subject} story ${SITE.name} tracks, newest first: filter by channel, category and tag, or search in English or Chinese.`,
+      `${SITE.name} 收录的${subjectAfter("全部", "相关动态")}，可按频道、类别、地区与标签筛选，支持中英文搜索。`,
+      `Every ${SITE.subject} story ${SITE.name} tracks, newest first: filter by channel, category, region and tag, or search in English or Chinese.`,
     ),
     path,
     noindex,
@@ -84,13 +84,12 @@ export default function AllPage() {
   const locale = useLocale();
   const f = data.filters;
   const busy = navigation.state === "loading" && !!navigation.location && pagePath(navigation.location.pathname) === "/all";
-  const { channel, category } = filterParams(f);
   // A new search from here keeps the list's filter and, for a search, the chosen order (as the phone search does).
-  const keep = { channel, category, tab: f.q && params.get("tab") === "relevance" ? "relevance" : null };
+  const keep = { ...filterKeep(f), tab: f.q && params.get("tab") === "relevance" ? "relevance" : null };
   const searchTabHref = (tab: "time" | "relevance") => feedListPath("/all", params, { tab: tab === "relevance" ? tab : null });
   const shownTag = f.tag ? displayTagIn(f.tag, locale) : null;
-  const filtered = f.channel !== "all" || !!f.category || !!f.tag;
-  const clearFilters = feedListPath("/all", params, { category: null, channel: null, tag: null });
+  const filtered = hasFeedFilters(f);
+  const clearFilters = feedListPath("/all", params, { category: null, channel: null, tag: null, region: null });
   const title = f.q ? t(`搜索“${f.q}”`, `Search: “${f.q}”`) : f.tag ? (shownTag ? `#${shownTag}` : t("标签筛选", "Tag filter")) : null;
   const updated = beijingTime(data.freshness);
   const found = data.total >= 2000 ? t("2000+", "2,000+") : formatCount(data.total, locale);
@@ -115,21 +114,24 @@ export default function AllPage() {
               <span className="truncate">{f.q}</span>
             </button>
           }
-          actions={<FilterButton base="/all" category={f.category} channel={f.channel} />}
+          actions={<FilterButton base="/all" category={f.category} channel={f.channel} region={f.region ?? null} />}
         />
       ) : (
-        <FeedBar base="/all" category={f.category} channel={f.channel} />
+        <FeedBar base="/all" category={f.category} channel={f.channel} region={f.region ?? null} />
       )}
-      <ActiveFilters base="/all" category={f.category} channel={f.channel} tag={f.tag} />
+      <ActiveFilters base="/all" category={f.category} channel={f.channel} tag={f.tag} region={f.region ?? null} />
 
-      {/* Desktop, as on 精选: the title, then one filter row with the search field aligned on the right. */}
+      {/* Desktop, as on 精选: the title, then category + search, then the region row below. */}
       <div className="lg:flex lg:items-center lg:gap-1.5">
         <h1 className="sr-only lg:not-sr-only lg:text-ui-heading-lg lg:font-semibold lg:leading-[1.3] lg:text-ink">{title ?? t(ALL_TITLE)}</h1>
         {f.tag && !f.q && <TagClear base="/all" tag={f.tag} />}
       </div>
-      <div className="mb-5 mt-4 hidden items-center justify-between gap-4 lg:flex">
-        <CategoryTabs base="/all" category={f.category} channel={f.channel} layoutId="all-cat-desk" className="min-w-0" />
-        <SearchField defaultValue={f.q ?? ""} keep={keep} />
+      <div className="mb-5 mt-4 hidden flex-col gap-2.5 lg:flex">
+        <div className="flex items-center justify-between gap-4">
+          <CategoryTabs base="/all" category={f.category} channel={f.channel} layoutId="all-cat-desk" className="min-w-0" />
+          <SearchField defaultValue={f.q ?? ""} keep={keep} />
+        </div>
+        <RegionTabs base="/all" region={f.region ?? null} layoutId="all-region-desk" className="min-w-0" />
       </div>
 
       {f.q && (

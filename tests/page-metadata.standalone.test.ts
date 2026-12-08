@@ -25,7 +25,8 @@ import { reportDateLabel, type ReportCitation, type ReportDetail, type ReportKin
 import type { FeedItemSummary, SiteItemDetail, StoryDetail, TopicPage } from "@aihot/contracts/site";
 import { ENGLISH } from "@aihot/contracts/english";
 import { SEO_TITLES, SITE, withSubject } from "@aihot/site";
-import { articleLd, readFilters, reportLd } from "../apps/web/app/lib/seo.ts";
+import { isRegionFilterKey, REGION_FILTER_KEYS, REGION_FILTERS, regionFilterLabel, regionFilterTags } from "@aihot/contracts/taxonomy";
+import { articleLd, feedListPath, filterKeep, filterParams, hasFeedFilters, readFilters, reportLd } from "../apps/web/app/lib/seo.ts";
 import { dateLine } from "../apps/web/app/features/report/format.ts";
 import { startWebServer, type WebServer } from "../apps/web/tests/web-server.ts";
 
@@ -74,7 +75,11 @@ const api = createServer((req, res) => {
   const send = (value: unknown) => res.end(JSON.stringify(value));
   if (path === "/api/health") return send({ ok: true });
   if (path === "/api/site/hot") return send({ computedAt: at, windowHours: 48, entries: [] });
-  if (path === "/api/site/timeline") return send({ filters: readFilters(url.searchParams), cards: [{ key: item.id, anchorAt: at, item, group: null }], nextCursor: null, hot: null, dayCounts: { "2026-10-04": 1 } });
+  if (path === "/api/site/timeline") {
+    const filters = readFilters(url.searchParams);
+    const hot = hasFeedFilters(filters) ? null : [{ rank: 1, title: "热门储能话题", heat: 120, trend: "up", storyPublicId: story.publicId, itemId: item.id, participants: [], participantCount: 2 }];
+    return send({ filters, cards: [{ key: item.id, anchorAt: at, item, group: null }], nextCursor: null, hot, dayCounts: { "2026-10-04": 1 } });
+  }
   if (path === "/api/site/pool") return send({ filters: { ...readFilters(url.searchParams), q: url.searchParams.get("q"), tab: url.searchParams.get("tab") ?? "time" }, items: [item], page: Number(url.searchParams.get("page") ?? 1), pageCount: 3, total: 100, todayCount: 1, freshness: at });
   if (path === "/api/site/topics/catl") return send(topicPage(Number(url.searchParams.get("page") ?? 1)));
   const article = /^\/api\/site\/items\/([^/]+?)(?:\/original)?$/.exec(path)?.[1];
@@ -125,23 +130,75 @@ test("feed navigation in both languages shares the same functional links across 
 });
 
 test("filtered feeds keep their exact content address but leave indexing to the public landing pages", async () => {
-  for (const base of ["/", "/all"]) for (const query of ["channel=news", "category=policy", "tag=CATL", "channel=x&category=tenders&tag=CATL"]) {
+  for (const base of ["/", "/all"]) for (const query of ["channel=news", "category=policy", "tag=CATL", "region=europe", "category=tenders&region=europe", "channel=x&category=tenders&tag=CATL&region=south-america"]) {
     const $ = await page(`${base}?${query}&utm_source=fixture&anchorAt=old&deep=1`);
     assert.equal($("meta[name=robots]").attr("content"), "noindex, follow", `${base}?${query}`);
     assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}${base}?${query}`);
     assert.ok($("main").text().includes(item.title));
   }
-  const $ = await page("/all?q=CATL&tab=relevance&page=2&anchorAt=old");
+  const $ = await page("/all?region=south-america&q=CATL&tab=relevance&page=2&anchorAt=old");
   assert.equal($("meta[name=robots]").attr("content"), "noindex, follow");
-  assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}/all?q=CATL&tab=relevance&page=2`);
+  assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}/all?region=south-america&q=CATL&tab=relevance&page=2`);
 });
 
 test("ordinary feed pages remain indexable and normalize ignored parameters", async () => {
-  for (const [requested, canonical] of [["/?channel=invalid&category=invalid&tag=%20&utm_source=fixture", "/"], ["/all?channel=all&tab=relevance&anchorAt=old&utm_source=fixture", "/all"]]) {
+  for (const [requested, canonical] of [["/?channel=invalid&category=invalid&tag=%20&region=invalid&utm_source=fixture", "/"], ["/all?channel=all&region=unknown&tab=relevance&anchorAt=old&utm_source=fixture", "/all"]]) {
     const $ = await page(requested!);
     assert.equal($("meta[name=robots]").attr("content"), "max-image-preview:large");
     assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}${canonical}`);
   }
+});
+
+test("region filters expose the exact options, tag mappings, composable URLs, and rendered tabs on / and /all", async () => {
+  assert.deepEqual(REGION_FILTER_KEYS, ["europe", "north-america", "south-america", "middle-east", "australia", "southeast-asia"]);
+  assert.deepEqual(REGION_FILTERS.map((r) => [r.key, r.label.zh, [...r.tags]]), [
+    ["europe", "欧洲", ["欧洲", "英国"]],
+    ["north-america", "北美", ["美国", "北美"]],
+    ["south-america", "南美", ["拉美", "南美"]],
+    ["middle-east", "中东", ["中东"]],
+    ["australia", "澳洲", ["澳大利亚", "澳洲"]],
+    ["southeast-asia", "东南亚", ["东南亚"]],
+  ]);
+  assert.equal(isRegionFilterKey("europe"), true);
+  assert.equal(isRegionFilterKey("antarctica"), false);
+  assert.equal(isRegionFilterKey("toString"), false);
+  assert.equal(regionFilterLabel("europe", "zh"), "欧洲");
+  assert.equal(regionFilterLabel("europe", "en"), "Europe");
+  assert.deepEqual(regionFilterTags("europe"), ["欧洲", "英国"]);
+
+  const parsed = readFilters(new URLSearchParams("category=tenders&region=europe"));
+  assert.deepEqual(parsed, { channel: "all", category: "tenders", tag: null, region: "europe" });
+  assert.equal(hasFeedFilters(parsed), true);
+  assert.equal(hasFeedFilters({ channel: "all", category: null, tag: null, region: "middle-east" }), true);
+  assert.equal(hasFeedFilters({ channel: "all", category: null, tag: null, region: null }), false);
+  assert.equal(hasFeedFilters({ channel: "all", category: null, tag: null }), false);
+  assert.deepEqual(filterParams(parsed), { channel: null, category: "tenders", tag: null, region: "europe" });
+  assert.deepEqual(filterKeep(parsed), { channel: null, category: "tenders", region: "europe" });
+  assert.equal(feedListPath("/all", new URLSearchParams("q=CATL&tab=relevance&page=3"), { region: "south-america" }), "/all?region=south-america&q=CATL&tab=relevance");
+  assert.equal(feedListPath("/", new URLSearchParams("region=europe"), { category: "tenders", channel: null }), "/?category=tenders&region=europe");
+
+  for (const base of ["/", "/all"] as const) {
+    const $ = await page(base);
+    const nav = $("nav[aria-label='地区筛选']");
+    assert.equal(nav.length, 1, `${base}: renders region filter nav`);
+    assert.deepEqual(nav.find("a").toArray().map((el) => $(el).text()), ["全部", "欧洲", "北美", "南美", "中东", "澳洲", "东南亚"]);
+    assert.equal(nav.find("a").eq(0).attr("href"), base);
+    assert.equal(nav.find("a").eq(1).attr("href"), `${base}?region=europe`);
+    assert.equal(nav.find("a").eq(1).attr("rel"), "nofollow");
+  }
+
+  const combinedHome = await page("/?category=tenders");
+  assert.equal(combinedHome("nav[aria-label='地区筛选'] a").filter((_, el) => combinedHome(el).text() === "欧洲").attr("href"), "/?category=tenders&region=europe");
+  assert.equal(combinedHome("section[aria-labelledby='hot-topics']").length, 0);
+
+  const unfilteredHome = await page("/");
+  assert.equal(unfilteredHome("section[aria-labelledby='hot-topics']").length, 1);
+  assert.ok(unfilteredHome("section[aria-labelledby='hot-topics']").text().includes("热门储能话题"));
+
+  const combinedAll = await page("/all?q=CATL&region=south-america");
+  assert.equal(combinedAll("nav[aria-label='地区筛选'] a[aria-current='page']").text(), "南美");
+  assert.equal(combinedAll("nav[aria-label='筛选'] a").filter((_, el) => combinedAll(el).text() === "招标采购").attr("href"), "/all?category=tenders&region=south-america&q=CATL");
+  assert.equal(combinedAll("form[role='search'] input[name='region']").attr("value"), "south-america");
 });
 
 test("全部动态's later pages leave search to its first page and keep their links followed", async () => {

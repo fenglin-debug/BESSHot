@@ -2,7 +2,7 @@
 // button on phones), the phone bar of 精选 and 全部, and search.
 import { useEffect, useRef, useState } from "react";
 import { Form, useNavigation, useSearchParams } from "react-router";
-import { CATEGORY_KEYS, categoryLabel, channelLabel, displayTagIn, type CategoryKey, type ChannelKey } from "@aihot/contracts/taxonomy";
+import { CATEGORY_KEYS, REGION_FILTER_KEYS, categoryLabel, channelLabel, displayTagIn, regionFilterLabel, type CategoryKey, type ChannelKey, type RegionFilterKey } from "@aihot/contracts/taxonomy";
 import { SITE } from "@aihot/site";
 import { IconClose, IconFilter, IconSearch } from "../../components/icons";
 import { Presence } from "../../components/ui/Presence";
@@ -45,11 +45,35 @@ export function CategoryTabs({ base, category, channel = "all", layoutId, classN
   return <PillTabs items={items} active={filterKey(category, channel)} layoutId={layoutId} label={t("筛选", "Filter")} className={className} />;
 }
 
+function regionOptions(base: string, params: URLSearchParams, noneLabel: string, locale: Locale) {
+  const option = (key: string, label: string, region: RegionFilterKey | null) => {
+    const to = feedListPath(base, params, { region });
+    return { key, label, to, rel: to.includes("?") ? "nofollow" : undefined };
+  };
+  return [
+    option("all", noneLabel, null),
+    ...REGION_FILTER_KEYS.map((k) => option(k, regionFilterLabel(k, locale), k)),
+  ];
+}
+
+/** Desktop: the region filter as a pill row directly below CategoryTabs. */
+export function RegionTabs({ base, region = null, layoutId, className = "" }: { base: string; region?: RegionFilterKey | null; layoutId: string; className?: string }) {
+  const [params] = useSearchParams();
+  const t = useT();
+  const items = regionOptions(base, params, t("全部", "All"), useLocale()).map((o) => ({ ...o, prefetchOnPress: true }));
+  return (
+    <div className={`flex min-w-0 items-center gap-2.5 ${className}`}>
+      <span className="shrink-0 text-ui-caption font-medium text-ink-4">{t("地区", "Region")}</span>
+      <PillTabs items={items} active={region ?? "all"} size="sm" layoutId={layoutId} label={t("地区筛选", "Region filter")} className="min-w-0" />
+    </div>
+  );
+}
+
 /**
  * The phone bar of 精选 and 全部: the brand, the 精选 | 全部 switch (a filter in use carries over), and
  * buttons for the filter sheet and search.
  */
-export function FeedBar({ base, category, channel }: { base: "/" | "/all"; category: CategoryKey | null; channel: ChannelKey }) {
+export function FeedBar({ base, category, channel, region = null }: { base: "/" | "/all"; category: CategoryKey | null; channel: ChannelKey; region?: RegionFilterKey | null }) {
   const [params] = useSearchParams();
   const t = useT();
   const scope = (to: string) => {
@@ -78,7 +102,7 @@ export function FeedBar({ base, category, channel }: { base: "/" | "/all"; categ
         }
         actions={
           <>
-            <FilterButton base={base} category={category} channel={channel} />
+            <FilterButton base={base} category={category} channel={channel} region={region} />
             <SearchButton />
           </>
         }
@@ -88,71 +112,106 @@ export function FeedBar({ base, category, channel }: { base: "/" | "/all"; categ
 }
 
 /** Phones: the bar's filter button and its sheet (the feed bars, and a search's results bar). */
-export function FilterButton({ base, category, channel }: { base: string; category: CategoryKey | null; channel: ChannelKey }) {
+export function FilterButton({ base, category, channel, region = null }: { base: string; category: CategoryKey | null; channel: ChannelKey; region?: RegionFilterKey | null }) {
   const t = useT();
   const [sheet, setSheet] = useState(false);
-  const filtered = filterKey(category, channel) !== "all";
+  const filtered = filterKey(category, channel) !== "all" || !!region;
   return (
     <>
       <BarButton label={filtered ? t("筛选（已选）", "Filter (on)") : t("筛选", "Filter")} on={filtered} onClick={() => setSheet(true)}>
         <IconFilter size={21} />
         {filtered && <span aria-hidden="true" className="absolute right-[9px] top-[9px] size-[7px] rounded-full bg-accent ring-2 ring-bg" />}
       </BarButton>
-      <FilterSheet open={sheet} onClose={() => setSheet(false)} base={base} active={filterKey(category, channel)} />
+      <FilterSheet open={sheet} onClose={() => setSheet(false)} base={base} active={filterKey(category, channel)} region={region} />
     </>
   );
 }
 
-/** Phones: the filter as a sheet of options, the one in use ticked; choosing one applies it. */
-function FilterSheet({ open, onClose, base, active }: { open: boolean; onClose: () => void; base: string; active: string }) {
+/** Phones: the category/channel and region filters as a sheet of options; choosing one applies it. */
+function FilterSheet({ open, onClose, base, active, region = null }: { open: boolean; onClose: () => void; base: string; active: string; region?: RegionFilterKey | null }) {
   const [params] = useSearchParams();
   const t = useT();
   const locale = useLocale();
+  const activeRegion = region ?? "all";
   return (
     <Sheet open={open} onClose={onClose} title={t("筛选", "Filter")}>
-      <ul className="mx-4 divide-y divide-line-soft">
-        {filterOptions(base, params, t("不限", "Any"), locale).map((o) => {
-          const on = o.key === active;
-          return (
-            <li key={o.key}>
+      <div className="mx-4 pb-3 pt-1">
+        <h3 className="mb-2.5 text-ui-caption font-semibold text-ink-4">{t("地区", "Region")}</h3>
+        <div className="flex flex-wrap gap-2">
+          {regionOptions(base, params, t("全部", "All"), locale).map((o) => {
+            const on = o.key === activeRegion;
+            return (
               <Link
+                key={o.key}
                 to={o.to}
                 rel={o.rel}
-                // The choice in use only closes the sheet: following it again would reload the list and lose the place.
                 onClick={(e) => {
                   if (on) e.preventDefault();
                   onClose();
                 }}
                 aria-current={on ? "true" : undefined}
-                className={`-mx-2 rounded-tile px-2 ${sheetChoice(on)}`}
+                className={`inline-flex min-h-11 items-center rounded-full border px-3.5 text-ui-label font-medium press ${on ? "border-accent/35 bg-accent-soft text-accent" : "border-line-soft bg-well text-ink-2 active:bg-bg-sunk"}`}
               >
                 {o.label}
-                {on && <ChoiceTick />}
               </Link>
-            </li>
-          );
-        })}
-      </ul>
+            );
+          })}
+        </div>
+      </div>
+      <div className="mx-4 border-t border-line-soft pt-3">
+        <h3 className="mb-1 text-ui-caption font-semibold text-ink-4">{t("分类", "Category")}</h3>
+        <ul className="divide-y divide-line-soft">
+          {filterOptions(base, params, t("不限", "Any"), locale).map((o) => {
+            const on = o.key === active;
+            return (
+              <li key={o.key}>
+                <Link
+                  to={o.to}
+                  rel={o.rel}
+                  // The choice in use only closes the sheet: following it again would reload the list and lose the place.
+                  onClick={(e) => {
+                    if (on) e.preventDefault();
+                    onClose();
+                  }}
+                  aria-current={on ? "true" : undefined}
+                  className={`-mx-2 rounded-tile px-2 ${sheetChoice(on)}`}
+                >
+                  {o.label}
+                  {on && <ChoiceTick />}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     </Sheet>
   );
 }
 
-/** Phones: the filter and tag in use as chips under the bar; each one clears itself when tapped. */
-export function ActiveFilters({ base, category, channel, tag }: { base: string; category: CategoryKey | null; channel: ChannelKey; tag: string | null }) {
+/** Phones: the filter, region and tag in use as chips under the bar; each one clears itself when tapped. */
+export function ActiveFilters({ base, category, channel, tag, region = null }: { base: string; category: CategoryKey | null; channel: ChannelKey; tag: string | null; region?: RegionFilterKey | null }) {
   const [params] = useSearchParams();
   const t = useT();
   const locale = useLocale();
   const label = channel === "firstParty" ? channelLabel("firstParty", locale) : category ? categoryLabel(category, locale) : null;
+  const shownRegion = region ? regionFilterLabel(region, locale) : null;
   const shownTag = tag ? displayTagIn(tag, locale) : null;
-  if (!label && !tag) return null;
+  if (!label && !shownRegion && !tag) return null;
   const chip = "inline-flex min-h-11 max-w-full items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-ui-label font-medium text-accent transition-opacity active:opacity-60";
   const clearFilter = feedListPath(base, params, { category: null, channel: null });
+  const clearRegion = feedListPath(base, params, { region: null });
   const clearTag = feedListPath(base, params, { tag: null });
   return (
     <div className="flex flex-wrap gap-2 pb-3 pt-1 lg:hidden">
       {label && (
         <Link to={clearFilter} rel={clearFilter.includes("?") ? "nofollow" : undefined} aria-label={t(`取消筛选：${label}`, `Clear filter: ${label}`)} className={chip}>
           {t(<>只看{label}</>, <>{label} only</>)}
+          <IconClose size={14} strokeWidth={2} />
+        </Link>
+      )}
+      {shownRegion && (
+        <Link to={clearRegion} rel={clearRegion.includes("?") ? "nofollow" : undefined} aria-label={t(`取消地区：${shownRegion}`, `Clear region: ${shownRegion}`)} className={chip}>
+          {t(<>地区：{shownRegion}</>, <>Region: {shownRegion}</>)}
           <IconClose size={14} strokeWidth={2} />
         </Link>
       )}

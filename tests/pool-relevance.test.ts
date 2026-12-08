@@ -103,3 +103,35 @@ test("equal relevance ranks a seated selected item, then the higher score, then 
   assert.deepEqual(result.items.map(item => item.id), ["tie-selected", "tie-score", "tie-unseated", "tie-new"].map(id));
   assert.equal(result.total, 4);
 });
+
+test("pool browse, time search, and relevance search filter by region and compose with category", async () => {
+  const token = `regtok-${tag()}`;
+  await add("reg-eu", `${token} europe tender`, `${token} europe body`, { category: "tenders", tags: [T, "欧洲"], age: 40 });
+  await add("reg-uk", `${token} uk policy`, `${token} uk body`, { category: "policy", tags: [T, "英国"], age: 30 });
+  await add("reg-sa", `${token} latam tender`, `${token} latam body`, { category: "tenders", tags: [T, "拉美"], age: 20 });
+  await add("reg-au", `${token} au tender`, `${token} au body`, { category: "tenders", tags: [T, "澳洲"], age: 10 });
+
+  // SQL browse path (no q)
+  const euBrowse = await loadPool({ channel: "all", category: null, tag: T, region: "europe", now });
+  assert.deepEqual(euBrowse.items.map((i) => i.id), [id("reg-uk"), id("reg-eu")]);
+  assert.equal(euBrowse.total, 2);
+  assert.equal(euBrowse.filters.region, "europe");
+
+  const euTenders = await loadPool({ channel: "all", category: "tenders", tag: T, region: "europe", now });
+  assert.deepEqual(euTenders.items.map((i) => i.id), [id("reg-eu")]);
+  assert.equal(euTenders.total, 1);
+
+  // In-memory search-index path (both time and relevance tabs)
+  for (const tab of ["time", "relevance"] as const) {
+    const euSearch = await loadPool({ channel: "all", category: null, tag: T, region: "europe", q: token, tab, now });
+    assert.deepEqual(new Set(euSearch.items.map((i) => i.id)), new Set([id("reg-eu"), id("reg-uk")]), tab);
+    assert.equal(euSearch.total, 2, tab);
+
+    const saSearch = await loadPool({ channel: "all", category: "tenders", tag: T, region: "south-america", q: token, tab, now });
+    assert.deepEqual(saSearch.items.map((i) => i.id), [id("reg-sa")], tab);
+    assert.equal(saSearch.total, 1, tab);
+
+    const auSearch = await loadPool({ channel: "all", category: null, tag: T, region: "australia", q: token, tab, now });
+    assert.deepEqual(auSearch.items.map((i) => i.id), [id("reg-au")], tab);
+  }
+});

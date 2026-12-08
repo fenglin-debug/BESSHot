@@ -4,7 +4,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { readingApi, READER_LANGUAGES } from "@aihot/contracts/english";
 import type { Locale } from "@aihot/contracts/i18n";
-import { ARTICLE_ID_PATTERN, isCategoryKey, isChannelKey, type CategoryKey } from "@aihot/contracts/taxonomy";
+import { ARTICLE_ID_PATTERN, isCategoryKey, isChannelKey, isRegionFilterKey, type CategoryKey, type RegionFilterKey } from "@aihot/contracts/taxonomy";
 import { isReportKey, isReportKind, type ReportIndexResponse, type ReportLatestPage, type ReportNavigationResponse } from "@aihot/contracts/reports";
 import type { SearchSuggestions, SiteContact, TimelineFilters } from "@aihot/contracts/site";
 import { monthRange } from "@aihot/contracts/time";
@@ -55,7 +55,9 @@ function parseFilters(q: Record<string, string>): TimelineFilters {
   const category = q.category ?? null;
   if (category !== null && !isCategoryKey(category)) throw new BadRequest("invalid category");
   const tag = q.tag?.trim() ? q.tag.trim().slice(0, 60) : null;
-  return { channel, category: category as CategoryKey | null, tag };
+  const region = q.region ?? null;
+  if (region !== null && !isRegionFilterKey(region)) throw new BadRequest("invalid region");
+  return { channel, category: category as CategoryKey | null, tag, region: region as RegionFilterKey | null };
 }
 
 
@@ -104,7 +106,7 @@ function registerReading(app: FastifyInstance, lang: Locale, base: string) {
     const q = looseQuery(req);
     const filters = parseFilters(q);
     const limit = clampedInt(q.limit, 1, 40, 20);
-    const unfiltered = filters.channel === "all" && !filters.category && !filters.tag && !q.cursor;
+    const unfiltered = filters.channel === "all" && !filters.category && !filters.tag && !filters.region && !q.cursor;
     const [data, hot] = await Promise.all([
       loadTimeline({ ...filters, cursor: q.cursor || null, limit }),
       unfiltered ? loadHotStrip() : null,

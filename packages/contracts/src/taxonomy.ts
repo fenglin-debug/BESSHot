@@ -4,6 +4,7 @@
 import { CATEGORIES, TAG_DISPLAY } from "@aihot/industry/taxonomy";
 import { CATEGORY_EN, TAG_EN, TOPIC_EN } from "@aihot/industry/english";
 import { PUBLIC_CATEGORIES } from "@aihot/site";
+import { L, type Locale, type Phrase } from "./i18n.ts";
 
 type Category = (typeof CATEGORIES)[number];
 
@@ -50,6 +51,29 @@ export function isChannelKey(value: unknown): value is ChannelKey {
   return typeof value === "string" && (CHANNEL_KEYS as readonly string[]).includes(value);
 }
 
+/** Reader-facing region filters and the underlying article tags each matches. */
+export const REGION_FILTERS = [
+  { key: "europe", label: L("欧洲", "Europe"), tags: ["欧洲", "英国"] },
+  { key: "north-america", label: L("北美", "North America"), tags: ["美国", "北美"] },
+  { key: "south-america", label: L("南美", "South America"), tags: ["拉美", "南美"] },
+  { key: "middle-east", label: L("中东", "Middle East"), tags: ["中东"] },
+  { key: "australia", label: L("澳洲", "Australia"), tags: ["澳大利亚", "澳洲"] },
+  { key: "southeast-asia", label: L("东南亚", "Southeast Asia"), tags: ["东南亚"] },
+] as const satisfies ReadonlyArray<{ key: string; label: Phrase; tags: readonly [string, ...string[]] }>;
+
+export type RegionFilterKey = (typeof REGION_FILTERS)[number]["key"];
+export const REGION_FILTER_KEYS = REGION_FILTERS.map((r) => r.key) as unknown as readonly [RegionFilterKey, ...RegionFilterKey[]];
+
+const REGION_FILTER_BY_KEY = Object.fromEntries(REGION_FILTERS.map((r) => [r.key, r])) as Record<RegionFilterKey, (typeof REGION_FILTERS)[number]>;
+
+export function isRegionFilterKey(value: unknown): value is RegionFilterKey {
+  return typeof value === "string" && Object.hasOwn(REGION_FILTER_BY_KEY, value);
+}
+
+export function regionFilterTags(key: RegionFilterKey): readonly string[] {
+  return REGION_FILTER_BY_KEY[key].tags;
+}
+
 /** Reader-facing display label for an article tag; null hides internal-only tags from public cards and chips. */
 export function displayTag(tag: string): string | null {
   return Object.hasOwn(TAG_DISPLAY, tag) ? TAG_DISPLAY[tag]! : tag;
@@ -60,9 +84,13 @@ export const ARTICLE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,80}$/;
 
 // English edition (/en/…): the same words in English, from the industry pack (industry/english.ts). A word the
 // pack has no English for shows as it is.
-type Lang = "zh" | "en";
+type Lang = Locale;
 
 export const CHANNEL_LABELS_EN: Record<ChannelKey, string> = { all: "All", news: "News", x: "X", firstParty: "Official" };
+
+export function regionFilterLabel(key: RegionFilterKey, lang: Lang): string {
+  return REGION_FILTER_BY_KEY[key].label[lang];
+}
 
 export function categoryLabel(key: CategoryKey, lang: Lang): string {
   return lang === "en" ? CATEGORY_EN[key].label : CATEGORY_LABELS[key];

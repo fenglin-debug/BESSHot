@@ -23,3 +23,14 @@ test("public read-only endpoints reject methods before interpreting their bodies
     }
   }
 });
+
+test("site feed endpoints reject invalid region filter values with 400", async () => {
+  for (const base of ["/api/site/timeline", "/api/site/pool", "/api/site/groups/any-fact/reports"]) {
+    for (const bad of ["mars", "", "__proto__", "EUROPE"]) {
+      const res = await app.inject({ method: "GET", url: `${base}?region=${encodeURIComponent(bad)}` });
+      assert.equal(res.statusCode, 400, `${base}?region=${bad}`);
+      assert.equal(res.json().code, "invalid_request", `${base}?region=${bad}`);
+      assert.equal(res.json().detail, "invalid region", `${base}?region=${bad}`);
+    }
+  }
+});
