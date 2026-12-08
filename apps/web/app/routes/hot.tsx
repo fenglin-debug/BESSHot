@@ -128,18 +128,19 @@ function StoryLink({ e, className }: { e: HotEntryView; className: string }) {
  */
 function HeatPanel({ e }: { e: HotEntryView }) {
   const t = useT();
-  const locale = useLocale();
   const seen = e.spark.filter((v): v is number => v !== null);
   const peak = Math.max(...seen);
   const peakAt = e.spark.findIndex((v) => v === peak);
   return (
     <div className="order-first flex aspect-[2/1] flex-col rounded-panel bg-accent-softer p-4 ring-1 ring-inset ring-line-soft xl:order-none xl:aspect-[16/10] dark:bg-accent-soft">
       <div className="flex items-baseline justify-between text-ui-caption-md text-ink-4">
-        <span className="font-semibold text-ink-3">{t("24 小时热度", "24-hour heat")}</span>
-        <span>
-          {t("峰值 ", "Peak ")}<span className="mono text-ink-2">{num(Math.round(peak), locale)}</span>
-          {peakAt >= 0 && <span> · {peakAt === e.spark.length - 1 ? t("当前", "now") : t(`${e.spark.length - 1 - peakAt} 小时前`, `${e.spark.length - 1 - peakAt}h ago`)}</span>}
-        </span>
+        <span className="font-semibold text-ink-3">{t("24 小时走势", "24-hour trend")}</span>
+        {peakAt >= 0 && (
+          <span>
+            {t("峰值 · ", "Peak · ")}
+            {peakAt === e.spark.length - 1 ? t("当前", "now") : t(`${e.spark.length - 1 - peakAt} 小时前`, `${e.spark.length - 1 - peakAt}h ago`)}
+          </span>
+        )}
       </div>
       <Sparkline values={e.spark} className="mt-3 min-h-0 w-full flex-1" />
       <div className="mt-2 flex justify-between text-ui-caption-sm text-ink-4">
@@ -150,10 +151,9 @@ function HeatPanel({ e }: { e: HotEntryView }) {
   );
 }
 
-/** No. 1: the event people are talking about most, with its picture, digest, latest turn and day of heat. */
+/** No. 1: the event people are talking about most, with its picture, digest, latest turn and day of trend. */
 function Lead({ e }: { e: HotEntryView }) {
   const t = useT();
-  const locale = useLocale();
   const panel = !e.cover && e.spark.filter((v) => v !== null).length >= 3;
   return (
     <article className="card card-hover group relative flex flex-col overflow-hidden p-5 sm:p-6">
@@ -193,13 +193,11 @@ function Lead({ e }: { e: HotEntryView }) {
             <Voices e={e} />
           </div>
         </div>
-        <div className="flex w-full shrink-0 items-end justify-between gap-5 sm:ml-auto sm:w-auto sm:justify-end">
-          {!panel && <Sparkline values={e.spark} className="h-10 w-[140px]" />}
-          <div className="text-right">
-            <div className="mono text-ui-display-1 font-semibold leading-none tracking-[-0.03em] text-ink">{num(Math.round(e.heat), locale)}</div>
-            <div className="mt-1 text-ui-caption-md text-ink-4">{t("热度指数", "Heat index")}</div>
+        {!panel && (
+          <div className="flex w-full shrink-0 items-end justify-end sm:ml-auto sm:w-auto">
+            <Sparkline values={e.spark} className="h-10 w-[140px]" />
           </div>
-        </div>
+        )}
       </div>
     </article>
   );
@@ -228,19 +226,17 @@ function Runner({ e }: { e: HotEntryView }) {
             <span className="whitespace-nowrap"><span className="num">{num(e.participantCount, locale)}</span>{t(" 位参与者", e.participantCount === 1 ? " participant" : " participants")}</span>
           </span>
         </div>
-        <div className="ml-auto flex items-end gap-3">
+        <div className="ml-auto flex items-end">
           <Sparkline values={e.spark} className="h-7 w-[92px]" />
-          <span className="mono text-ui-heading-lg font-semibold leading-none tracking-[-0.02em] text-ink">{num(Math.round(e.heat), locale)}</span>
         </div>
       </div>
     </article>
   );
 }
 
-/** No. 4–10: a row each, with a line of the digest, faces, the day of heat and the index. */
+/** No. 4–10: a row each, with a line of the digest, faces, the day of trend and momentum. */
 function Row({ e }: { e: HotEntryView }) {
   const t = useT();
-  const locale = useLocale();
   return (
     <li className="group relative grid grid-cols-[30px_minmax(0,1fr)] items-start gap-x-3 px-4 py-3 transition-colors hover:bg-bg-sunk/70 sm:px-5 wide:grid-cols-[44px_minmax(0,1fr)_auto_104px_76px] wide:items-center wide:gap-x-6 wide:px-6 wide:py-3.5 dark:hover:bg-bg-muted/40">
       <span className={`mono text-ui-body-lg font-semibold leading-[24px] wide:text-ui-subheading-sm ${rankColor(e.rank)}`} aria-label={t(`热度排名第 ${e.rank} 位`, `No. ${e.rank} by heat`)}>
@@ -261,8 +257,7 @@ function Row({ e }: { e: HotEntryView }) {
           <span className="text-ui-caption text-ink-4">
             <span className="num">{e.sourceCount}</span>{t(" 个来源", e.sourceCount === 1 ? " source" : " sources")}
           </span>
-          <span className="ml-auto flex items-center gap-2">
-            <span className="mono text-ui-subheading-sm font-semibold leading-none text-ink">{num(Math.round(e.heat), locale)}</span>
+          <span className="ml-auto flex items-center">
             <Delta trend={e.trend} pct={e.trendPct} />
           </span>
         </div>
@@ -271,8 +266,7 @@ function Row({ e }: { e: HotEntryView }) {
         <Faces participants={e.participants} total={e.participantCount} size={20} />
       </div>
       <Sparkline values={e.spark} className="hidden h-7 w-[104px] wide:block" />
-      <div className="hidden flex-col items-end gap-1 wide:flex">
-        <span className="mono text-ui-heading font-semibold leading-none tracking-[-0.02em] text-ink">{num(Math.round(e.heat), locale)}</span>
+      <div className="hidden justify-end wide:flex">
         <Delta trend={e.trend} pct={e.trendPct} />
       </div>
     </li>
@@ -354,7 +348,7 @@ export default function HotPage() {
                 <h2 className="text-ui-body font-semibold text-ink">
                   {t("继续看 ", "Also trending ")}<span className="num font-normal text-ink-4">No.{pad(others[0]!.rank)}–{pad(others[others.length - 1]!.rank)}</span>
                 </h2>
-                <span className="hidden text-ui-caption text-ink-4 wide:block">{t("参与者 · 24 小时走势 · 热度指数", "Participants · 24-hour trend · Heat index")}</span>
+                <span className="hidden text-ui-caption text-ink-4 wide:block">{t("参与者 · 24 小时走势 · 趋势", "Participants · 24-hour trend · Momentum")}</span>
               </div>
               <ol className="card divide-y divide-line-soft overflow-hidden">
                 {others.map((e) => (

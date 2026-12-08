@@ -2,7 +2,7 @@
 // the time in the source line, the bookmark at hand, the reason in one line and duplicate reports
 // behind one button that opens a sheet. One markup, two presentations. The card is a link as a whole, so
 // addresses in its text read short as plain words.
-import { memo } from "react";
+import { lazy, memo, Suspense, useCallback, useState } from "react";
 import { shortAddresses } from "@aihot/contracts/addresses";
 import { IntentLink } from "../../components/ui/IntentLink";
 import type { GroupInfo, FeedItemSummary, TimelineFilters } from "@aihot/contracts/site";
@@ -10,14 +10,23 @@ import { categoryLabel, displayTagIn } from "@aihot/contracts/taxonomy";
 import { ITEM_COPY } from "@aihot/site";
 import { ENGLISH } from "@aihot/contracts/english";
 import { SameEventBadge, SelectedBadge } from "../../components/ui/Badge";
+import { MenuItem } from "../../components/ui/Menu";
 import { ScoreLabel } from "../../components/ui/Score";
+import { IconCopy, IconDownload, IconImage, IconShare } from "../../components/icons";
 import { beijingTime } from "@aihot/contracts/time";
 import { MediaThumbs, SourceLine, StarButton, readTone } from "./parts";
 import { GroupButton, GroupSources } from "./ReadingGroup";
 import { QuotedLine } from "../item/QuotedPost";
 import { rememberPreview } from "../item/preview";
+import { Toast, useToast } from "../item/ItemChrome";
+import { inWeChat, ShareMenu } from "../item/ReaderTools";
+import { copyText } from "../../lib/clipboard";
+import { reportClick } from "../../lib/clicks";
+import { siteUrl } from "../../lib/seo";
 import { Link } from "../../lib/link";
-import { useLocale, useT } from "../../lib/i18n";
+import { localizePath, useLocale, useT } from "../../lib/i18n";
+
+const PosterSheet = lazy(() => import("../item/PosterSheet"));
 
 export interface FeedItemProps {
   item: FeedItemSummary;
@@ -38,6 +47,40 @@ export interface FeedItemProps {
 export const FeedItem = memo(function FeedItem({ item, group, filters, read = false, onOpen, showTags = false, tagTopics, currentTopicSlug, at }: FeedItemProps) {
   const t = useT();
   const locale = useLocale();
+  const [shareOpen, setShareOpen] = useState(false);
+  const [posterRequested, setPosterRequested] = useState(false);
+  const [posterOpen, setPosterOpen] = useState(false);
+  const [toastMounted, setToastMounted] = useState(false);
+  const [toast, setToast] = useToast();
+  const notify = useCallback((text: string, problem = false) => {
+    setToastMounted(true);
+    setToast(text, problem);
+  }, [setToast]);
+  const closePoster = useCallback(() => setPosterOpen(false), []);
+  const openPoster = () => {
+    reportClick("share:item-poster-open");
+    setPosterRequested(true);
+    setPosterOpen(true);
+  };
+  const copyLink = async () => {
+    try {
+      await copyText(`${item.title}\n${siteUrl()}${localizePath(`/items/${item.id}`, locale)}`);
+      reportClick("share:item-copy");
+      notify(t("链接已复制", "Link copied"));
+    } catch {
+      notify(t("复制失败", "Couldn't copy"), true);
+    }
+  };
+  const copyMarkdown = async () => {
+    try {
+      const res = await fetch(`/items/${item.id}/markdown`);
+      if (!res.ok) throw new Error(String(res.status));
+      await copyText(await res.text());
+      notify(t("Markdown 已复制", "Markdown copied"));
+    } catch {
+      notify(t("复制失败，请在浏览器中打开后导出", "Couldn't copy. Open this page in a browser to export it."), true);
+    }
+  };
   const isX = item.channel === "x" && !!item.x;
   const open = () => {
     rememberPreview(item);
@@ -57,7 +100,7 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
     : [];
 
   return (
-    <article className="relative min-w-0 lg:card lg:card-hover lg:px-[18px] lg:pb-[14px] lg:pt-[15px]" data-item-id={item.id}>
+    <article className={`relative min-w-0 lg:card lg:card-hover lg:px-[18px] lg:pb-[14px] lg:pt-[15px]${shareOpen ? " z-30" : ""}`} data-item-id={item.id}>
       <header className="flex min-h-[22px] items-center gap-1.5 text-ui-caption-lg leading-[18px] text-ink-4 lg:min-h-[18px] lg:gap-2">
         <SourceLine item={item} className="text-ink-4" />
         {at && (
@@ -141,6 +184,73 @@ export const FeedItem = memo(function FeedItem({ item, group, filters, read = fa
 
       {/* Phones: duplicate reports open in a sheet. */}
       {group && showSources && <GroupButton group={group} filters={filters} parentId={item.id} />}
+
+      <div className={`mt-2 flex items-center justify-end ${item.reason ? "lg:mt-2.5" : "lg:mt-3 lg:border-t lg:border-line-soft lg:pt-2.5"}`}>
+        <ShareMenu
+          label={t("分享", "Share")}
+          placement="up"
+          stopPropagation
+          onOpenChange={setShareOpen}
+          trigger={
+            <>
+              <IconShare size={14} />
+              <span>{t("分享", "Share")}</span>
+            </>
+          }
+          triggerClassName="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-line-strong bg-well px-3 text-ui-caption-lg font-medium text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-softer hover:text-accent touch:h-11"
+          openClassName="border-accent/50 bg-accent-soft text-accent"
+        >
+          {(close) => (
+            <>
+              <MenuItem
+                icon={<IconImage size={15} />}
+                onSelect={() => {
+                  close();
+                  openPoster();
+                }}
+              >
+                {t("生成分享海报", "Share as image")}
+              </MenuItem>
+              <MenuItem
+                icon={<IconCopy size={15} />}
+                onSelect={() => {
+                  close();
+                  void copyLink();
+                }}
+              >
+                {t("复制链接", "Copy link")}
+              </MenuItem>
+              {inWeChat() ? (
+                <MenuItem
+                  icon={<IconDownload size={15} />}
+                  onSelect={() => {
+                    close();
+                    void copyMarkdown();
+                  }}
+                >
+                  {t("复制 Markdown", "Copy as Markdown")}
+                </MenuItem>
+              ) : (
+                <MenuItem
+                  icon={<IconDownload size={15} />}
+                  href={`/items/${item.id}/markdown`}
+                  download
+                  onSelect={close}
+                >
+                  {t("导出 Markdown", "Export as Markdown")}
+                </MenuItem>
+              )}
+            </>
+          )}
+        </ShareMenu>
+      </div>
+
+      {posterRequested && (
+        <Suspense fallback={null}>
+          <PosterSheet id={item.id} title={item.title} open={posterOpen} onClose={closePoster} />
+        </Suspense>
+      )}
+      {toastMounted && <Toast text={toast} />}
     </article>
   );
 });

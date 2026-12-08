@@ -1,12 +1,13 @@
 // Supporting chrome for the article route: scroll progress line, share/copy helper, toast bar,
 // phone preview while full text streams in, and the async error fallback.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { isRouteErrorResponse, useAsyncError, useRevalidator } from "react-router";
 import type { FeedItemSummary, SiteItemDetail } from "@aihot/contracts/site";
 import { addressRuns } from "@aihot/contracts/addresses";
 import { ENGLISH } from "@aihot/contracts/english";
 import { ITEM_COPY } from "@aihot/site";
-import { IconMore } from "../../components/icons";
+import { IconShare } from "../../components/icons";
 import { BarButton, PhoneBar } from "../../components/shell/PhoneBar";
 import { SameEventBadge, SelectedBadge } from "../../components/ui/Badge";
 import { MentionText } from "../../components/ui/MentionText";
@@ -82,18 +83,21 @@ export function useToast(): [string | null, (text: string, problem?: boolean) =>
     const t = setTimeout(() => setToast(null), toast.problem ? 2400 : 1600);
     return () => clearTimeout(t);
   }, [toast]);
-  return [toast?.text ?? null, (text, problem = false) => setToast({ text, problem })];
+  const notify = useCallback((text: string, problem = false) => setToast({ text, problem }), []);
+  return [toast?.text ?? null, notify];
 }
 
 export function Toast({ text }: { text: string | null }) {
-  return (
+  if (typeof document === "undefined") return null;
+  return createPortal(
     <div className="pointer-events-none fixed inset-x-0 bottom-[calc(80px+env(safe-area-inset-bottom))] z-50 flex justify-center lg:bottom-8">
       <Presence show={!!text} motion="float">
         <div role="status" className="rounded-full bg-ink px-4 py-2 text-ui-label text-bg shadow-[var(--shadow-pop)]">
           {text}
         </div>
       </Presence>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -109,13 +113,13 @@ export function ItemPreview({ preview }: { preview: FeedItemSummary }) {
   const shownAt = preview.publishedAt ?? preview.timelineAt;
   return (
     <div className="mx-auto max-w-[var(--page-max-reading)] pb-8">
-      {/* 更多 is there while loading too, so the bar does not change when the article arrives. */}
+      {/* 分享 is there while loading too, so the bar does not change when the article arrives. */}
       <PhoneBar
         back={{ to: preview.selected ? "/" : "/all", label: preview.selected ? t("精选", "Top Picks") : t("全部", "All") }}
         title={isPost ? preview.x!.authorName : preview.title}
         actions={
-          <BarButton label={t("更多操作", "More actions")} disabled className="disabled:opacity-40">
-            <IconMore size={22} />
+          <BarButton label={t("分享", "Share")} disabled className="disabled:opacity-40">
+            <IconShare size={20} />
           </BarButton>
         }
       />

@@ -1,7 +1,8 @@
 // Phones: the article's own bottom toolbar in place of the tab bar — 收藏,
 // 目录 for long reads (components/ui/OutlineSheet), 分享 and 原文 — sliding away while reading down and
 // back on the way up or at the end; and the sheet of the article's further actions.
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Presence } from "../../components/ui/Presence";
 import { Sheet } from "../../components/ui/Sheet";
 import { IconBookmark, IconExternal, IconList, IconShare } from "../../components/icons";
 import { useStar } from "../feed/parts";
@@ -107,13 +108,13 @@ export interface ActionRow {
   download?: boolean;
 }
 
-/** The article's further actions as a sheet of rows (phones; desktop keeps its menu). */
+/** The article's share and export actions as a sheet of rows (phones; desktop keeps its dropdown menu). */
 export function ActionsSheet({ open, onClose, rows }: { open: boolean; onClose: () => void; rows: ActionRow[] }) {
   const t = useT();
   const row = "flex h-[52px] w-full items-center gap-3.5 rounded-tile px-3 text-left text-ui-body-lg text-ink transition-colors active:bg-bg-sunk";
   return (
-    <Sheet open={open} onClose={onClose} label={t("更多操作", "More actions")}>
-      <ul className="px-2 pt-2">
+    <Sheet open={open} onClose={onClose} title={t("分享", "Share")}>
+      <ul className="px-2 pt-1">
         {rows.map((r) => (
           <li key={r.key}>
             {r.href ? (
@@ -138,5 +139,128 @@ export function ActionsSheet({ open, onClose, rows }: { open: boolean; onClose: 
         ))}
       </ul>
     </Sheet>
+  );
+}
+
+/**
+ * Accessible dropdown anchored to a labeled share button (used on feed cards and the article header):
+ * supports ArrowDown/Up/Home/End, Escape focus return, Tab/Shift+Tab dismissal, and outside pointerdown close.
+ */
+export function ShareMenu({
+  label,
+  trigger,
+  triggerClassName,
+  openClassName = "",
+  placement = "down",
+  stopPropagation = false,
+  onOpenChange,
+  children,
+}: {
+  label: string;
+  trigger: ReactNode;
+  triggerClassName: string;
+  openClassName?: string;
+  placement?: "down" | "up";
+  stopPropagation?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  children: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const firstFocus = useRef<"first" | "last">("first");
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+
+  const updateOpen = (next: boolean) => {
+    setOpen(next);
+    onOpenChangeRef.current?.(next);
+  };
+  const close = () => {
+    updateOpen(false);
+    triggerRef.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const items = menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
+    (firstFocus.current === "last" ? items?.[items.length - 1] : items?.[0])?.focus();
+    const onDown = (e: PointerEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) updateOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        updateOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const panelPosition = placement === "up"
+    ? "bottom-[calc(100%+8px)] right-0 origin-bottom-right"
+    : "top-[calc(100%+8px)] right-0 origin-top-right";
+
+  return (
+    <div ref={ref} className="relative z-10" onClick={stopPropagation ? (e) => e.stopPropagation() : undefined}>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(e) => {
+          if (stopPropagation) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          firstFocus.current = "first";
+          updateOpen(!open);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          firstFocus.current = e.key === "ArrowUp" ? "last" : "first";
+          updateOpen(true);
+          if (open) {
+            const items = menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
+            (e.key === "ArrowUp" ? items?.[items.length - 1] : items?.[0])?.focus();
+          }
+        }}
+        className={`${triggerClassName}${open && openClassName ? ` ${openClassName}` : ""}`}
+      >
+        {trigger}
+      </button>
+      <div inert={!open} aria-hidden={!open || undefined}>
+        <Presence show={open} motion="pop">
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label={label}
+            onKeyDown={(e) => {
+              if (e.key === "Tab") { updateOpen(false); return; }
+              if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+              e.preventDefault();
+              const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]'));
+              const current = items.indexOf(document.activeElement as HTMLElement);
+              const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1
+                : (current + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+              items[next]?.focus();
+            }}
+            className={`absolute z-50 min-w-[168px] overflow-hidden rounded-tile border border-line bg-raised py-1 shadow-[var(--shadow-pop)] ${panelPosition}`}
+          >
+            {children(close)}
+          </div>
+        </Presence>
+      </div>
+    </div>
   );
 }

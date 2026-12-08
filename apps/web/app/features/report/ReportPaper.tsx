@@ -6,7 +6,7 @@
 // and the neighbours; line parts stories, columns and list rows. Nothing is set in solid ink. Stories
 // sit in rows of two whose rules run across the page, each story as tall as its neighbour.
 import { IntentLink } from "../../components/ui/IntentLink";
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { REPORT_NAMES, reportDateLabel, reportDateLabelEn, type ReportCitation, type ReportDetail, type ReportNavigationEntry } from "@aihot/contracts/reports";
 import { ABOUT, EDITION_WHEN, REPORTS, SEO_TITLES, SITE, subjectAfter, withSubject } from "@aihot/site";
 import { ENGLISH } from "@aihot/contracts/english";
@@ -23,7 +23,7 @@ import { Halftone } from "./Halftone";
 import { Nameplate } from "./Nameplate";
 import { IssueDots } from "./IssueDots";
 import { formatReportBrief } from "./brief";
-import { hasContactEntry } from "../contact/ContactSheet";
+import { hasContactEntry, InlineContactQr } from "../contact/ContactSheet";
 import { Picture } from "../../components/ui/Picture";
 import { copyText } from "../../lib/clipboard";
 import { reportClick } from "../../lib/clicks";
@@ -33,8 +33,6 @@ import { EDITION, MOTTO, dateLine, dateMark, headline, kindName, metricItems, ne
 import { Link } from "../../lib/link";
 import { L, translator, useLocale, useT, type Locale } from "../../lib/i18n";
 import { jumpTo } from "../../lib/motion";
-
-const ContactSheet = lazy(() => import("../contact/ContactSheet"));
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const keyOf = (c: ReportCitation) => c.itemId ?? (c.sourceUrl || c.title);
@@ -534,27 +532,18 @@ export function reportOutline(report: ReportDetail, locale: Locale): OutlineEntr
   ];
 }
 
-/** Single primary conversion action + one secondary copy-briefing utility at the end of an issue. */
+/** Inline WeCom + WeChat MP QR codes alongside the secondary copy-briefing utility at the end of an issue. */
 function ReportFooterActions({ report, quiet }: { report: ReportDetail; quiet: boolean }) {
   const locale = useLocale();
   const t = useT();
-  const [contactRequested, setContactRequested] = useState(false);
-  const [contactOpen, setContactOpen] = useState(false);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const showJoin = locale === "zh" && hasContactEntry;
-  const closeContact = useCallback(() => setContactOpen(false), []);
 
   useEffect(() => {
     if (copyState === "idle") return;
     const timer = setTimeout(() => setCopyState("idle"), 2200);
     return () => clearTimeout(timer);
   }, [copyState]);
-
-  const openJoin = () => {
-    reportClick("cta:report-join-open");
-    setContactRequested(true);
-    setContactOpen(true);
-  };
 
   const copyBrief = async () => {
     try {
@@ -573,28 +562,23 @@ function ReportFooterActions({ report, quiet }: { report: ReportDetail; quiet: b
   const subline = showJoin
     ? t(
       mpName && mpName !== groupName
-        ? `加入「${groupName}」或关注「${mpName}」，免费获取海外政策、招标与项目动态。`
-        : `加入「${groupName}」，免费获取海外政策、招标与项目动态。`,
+        ? `扫码加入「${groupName}」或关注「${mpName}」，免费获取海外政策、招标与项目动态。`
+        : `扫码加入「${groupName}」，免费获取海外政策、招标与项目动态。`,
       `Follow ${SITE.name} for overseas ${SITE.subject} policy, tenders and project updates.`,
     )
     : t("一键复制本期核心要点，方便直接转发到工作群。", "Copy a concise, source-attributed summary to share with your team.");
 
   return (
-    <>
-      <div className="mx-auto mt-6 max-w-[680px] well rounded-card px-5 py-5 text-left sm:flex sm:items-center sm:justify-between sm:gap-6">
+    <div className="mx-auto mt-6 max-w-[720px] well rounded-card p-3.5 text-left sm:p-5">
+      <div className="sm:flex sm:items-start sm:justify-between sm:gap-5">
         <div className="min-w-0">
           <div className="text-ui-body font-semibold text-ink">
             {t(<>{EDITION_WHEN.daily} 同步全球{SITE.subject}精选与日报</>, <>Daily global {SITE.subject} briefing at 08:00 CST</>)}
           </div>
           <p className="mt-1 text-ui-label leading-[1.65] text-ink-3">{subline}</p>
         </div>
-        <div className="mt-4 flex shrink-0 flex-wrap items-center gap-2.5 sm:mt-0 sm:flex-nowrap">
-          {showJoin && (
-            <button type="button" onClick={openJoin} className={buttonClass("primary", "md")}>
-              {t(`加入${groupName}`, "Join community")}
-            </button>
-          )}
-          {!quiet && (
+        {!quiet && (
+          <div className="mt-3 shrink-0 sm:mt-0">
             <button type="button" onClick={() => void copyBrief()} className={buttonClass(showJoin ? "secondary" : "primary", "md")}>
               {copyState === "copied" ? <IconCheck size={14} /> : <IconCopy size={14} />}
               {copyState === "copied"
@@ -603,15 +587,11 @@ function ReportFooterActions({ report, quiet }: { report: ReportDetail; quiet: b
                   ? t("复制失败", "Copy failed")
                   : t("复制群简报", "Copy group brief")}
             </button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
-      {contactRequested && (
-        <Suspense fallback={null}>
-          <ContactSheet open={contactOpen} onClose={closeContact} />
-        </Suspense>
-      )}
-    </>
+      {showJoin && <InlineContactQr />}
+    </div>
   );
 }
 

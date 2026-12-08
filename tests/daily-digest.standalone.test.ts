@@ -134,7 +134,7 @@ test("daily digest safety valve defaults off and rejects non-today or pre-editio
   }
 });
 
-test("SSR renders honest homepage value proposition, single-CTA report footer + brief button, and item footer card", async (t) => {
+test("SSR renders honest homepage value proposition, inline side-by-side QR report footer + brief button, and item inline QR card", async (t) => {
   const daily = sampleDaily();
   const quiet = sampleDaily({ key: "2026-12-07", issueNumber: 76, leadItemId: null, lead: { title: "今日安静，无大事发生", leadParagraph: "过去 24 小时无新增大事。" }, highlights: [], sections: [], flashes: [], metrics: { totalEvents: 0 } });
   const navIndex = [{ key: "2026-12-08", issueNumber: 77, title: daily.lead!.title }, { key: "2026-12-07", issueNumber: 76, title: quiet.lead!.title }];
@@ -165,25 +165,32 @@ test("SSR renders honest homepage value proposition, single-CTA report footer + 
   assert.ok(!homeHtml.includes("30+ 官方一手源"), "must not fabricate inflated source claims");
   assert.ok(!/钒液流|寰泰/.test(homeHtml), "must remain strictly industry-neutral");
 
-  // 2. Daily report footer (latest & detail): single primary join button + single copy-brief utility button
+  // 2. Daily report footer (latest & detail): inline WeCom + WeChat MP QR cards + copy-brief button (no modal button)
   for (const path of ["/daily", "/daily/2026-12-08"]) {
     const html = await (await fetch(`${web.origin}${path}`)).text();
     const $ = cheerio.load(html);
     const footerButtons = $("article footer button").toArray().map((el) => $(el).text().trim());
-    assert.deepEqual(footerButtons, ["加入储能精选群", "复制群简报"], `${path} should show exactly 1 primary CTA + 1 copy-brief button`);
+    assert.deepEqual(footerButtons, ["复制群简报"], `${path} should keep only copy-brief button alongside inline QR cards`);
+    const footerText = $("article footer").text();
+    assert.ok(footerText.includes("储能精选群") && footerText.includes("风林手记"), `${path} renders WeCom and WeChat MP QR cards inline`);
+    assert.equal($("article footer figure").length, 2, `${path} renders both QR figures side-by-side`);
     assert.ok(!/钒液流|寰泰/.test(html), `${path} stays industry-neutral`);
   }
 
-  // Quiet day omits copy-brief button while keeping the single join CTA
+  // Quiet day omits copy-brief button while keeping inline side-by-side QR cards
   const quietHtml = await (await fetch(`${web.origin}/daily/2026-12-07`)).text();
   const $quiet = cheerio.load(quietHtml);
-  assert.deepEqual($quiet("article footer button").toArray().map((el) => $quiet(el).text().trim()), ["加入储能精选群"]);
+  assert.deepEqual($quiet("article footer button").toArray().map((el) => $quiet(el).text().trim()), []);
+  assert.equal($quiet("article footer figure").length, 2);
 
-  // 3. Article detail page: restrained single-action footer card
+  // 3. Article detail page: inline side-by-side QR cards (no click-to-open modal button) + daily link
   const itemHtml = await (await fetch(`${web.origin}/items/summary-item`)).text();
   const $item = cheerio.load(itemHtml);
   const asideButtons = $item("article aside button").toArray().map((el) => $item(el).text().trim());
-  assert.deepEqual(asideButtons, ["加入储能精选群"]);
+  assert.deepEqual(asideButtons, []);
+  const asideText = $item("article aside").text();
+  assert.ok(asideText.includes("储能精选群") && asideText.includes("风林手记"), "item footer renders WeCom and WeChat MP QR cards inline");
+  assert.equal($item("article aside figure").length, 2, "item footer renders both QR figures side-by-side");
   assert.equal($item("article aside a[href='/daily']").text().trim(), "今日日报");
   assert.ok(!/钒液流|寰泰/.test(itemHtml), "item page stays industry-neutral");
 });
