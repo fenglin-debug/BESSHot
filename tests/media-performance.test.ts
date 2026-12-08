@@ -262,6 +262,16 @@ test("everything an English poster says is English; a Chinese one says what it a
   assert.deepEqual([chinese.english, chinese.scan, chinese.score, chinese.footer], [false, "长按识别二维码", "精选 · 88 分", `${SITE.name} · ${SITE.tagline}`]);
 });
 
+test("poster copy honestly reflects summary-only vs fulltext articles", () => {
+  const base = { url: "https://example.test/items/a?utm_source=poster", kicker: "政策法规", title: "英国批准首批长时储能项目", summary: "共 16 个项目入选。", source: "Ofgem", date: "2026-12-08", score: 86 };
+  assert.equal(posterText(base).read, "查看中文要点与原始出处", "omitted hasFulltext defaults to summary-only copy");
+  assert.equal(posterText({ ...base, hasFulltext: false }).read, "查看中文要点与原始出处");
+  assert.equal(posterText({ ...base, hasFulltext: true }).read, "阅读全文、中文译文与原文链接");
+  assert.equal(posterText({ ...base, lang: "en", hasFulltext: false }).read, "The summary and a link to the original");
+  assert.equal(posterText({ ...base, lang: "en", hasFulltext: true }).read, "Full text, summary and a link to the original");
+  assert.notEqual(posterEtag({ ...base, hasFulltext: false }), posterEtag({ ...base, hasFulltext: true }), "summary-only and fulltext posters have distinct cache keys");
+});
+
 test("without added fonts, share images and posters keep their cache keys", { skip: FALLBACK_FONTS.length > 0 }, () => {
   const card = { kicker: SITE.name, title: "缓存键不变", subtitle: null };
   assert.equal(ogEtag(card), createHash("sha256").update(OG_TEMPLATE_VERSION).update(JSON.stringify(card)).digest("hex").slice(0, 24));

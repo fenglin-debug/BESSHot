@@ -1,5 +1,6 @@
 // Content pushes: newly selected items, and the images they need prepared first.
 import type { PgBoss } from "pg-boss";
+import { pushDailyDigest } from "../notify/daily-digest.ts";
 import { pushSelected } from "../notify/selected.ts";
 import { pushFeedback } from "../operations/feedback.ts";
 import { prepareArticleMedia, warmShareImage } from "./media.ts";
@@ -18,6 +19,9 @@ export async function registerNotifyJobs(boss: PgBoss) {
     }
     return outcome;
   });
+
+  await work(boss, QUEUES.notifyDailyDigest, { localConcurrency: 1, pollingIntervalSeconds: 5 }, async ({ date }) =>
+    pushDailyDigest(date));
 
   await work(boss, QUEUES.forwardFeedback, { localConcurrency: 1, pollingIntervalSeconds: 2 }, async ({ feedbackId }) =>
     pushFeedback(feedbackId));

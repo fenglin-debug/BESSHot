@@ -6,7 +6,7 @@ import { ENGLISH, needsEnglish } from "@aihot/contracts/english";
 import { SITE } from "@aihot/site";
 import { brandMark, clamp, ENGLISH_LAYOUT_VERSION, FALLBACK_FONTS, fitLines, h, nameMark, plainEnglish, renderPng, SITE_HOST, wrapLines, type Node } from "./og.ts";
 
-export const POSTER_TEMPLATE_VERSION = "poster-2026-09-29.1";
+export const POSTER_TEMPLATE_VERSION = "poster-2026-12-08.1";
 const WIDTH = 1080;
 const HEIGHT = 1440;
 
@@ -18,6 +18,8 @@ export interface Poster {
   source: string;
   date: string;
   score: number | null;
+  /** True only when the article page genuinely renders full text; false/omitted renders summary-only copy. */
+  hasFulltext?: boolean;
   /** Set only on an English poster (its QR code opens the English page), which is set as English (englishText). */
   lang?: "en";
 }
@@ -26,10 +28,24 @@ const INK = "#0e191b";
 const ACCENT = "#176b75";
 
 /** The poster's own words. */
-interface Words { score: (n: number) => string; source: (name: string) => string; scan: string; read: string; tagline: string }
+interface Words { score: (n: number) => string; source: (name: string) => string; scan: string; readSummary: string; readFulltext: string; tagline: string }
 const WORDS: Record<"zh" | "en", Words> = {
-  zh: { score: (n: number) => `精选 · ${n} 分`, source: (name: string) => `来源：${name}`, scan: "长按识别二维码", read: "阅读全文、中文译文与原文链接", tagline: SITE.tagline },
-  en: { score: (n: number) => `Top Pick · AI score ${n}`, source: (name: string) => `Source: ${name}`, scan: "Scan to read", read: "The summary and a link to the original", tagline: ENGLISH?.tagline ?? SITE.tagline },
+  zh: {
+    score: (n: number) => `精选 · ${n} 分`,
+    source: (name: string) => `来源：${name}`,
+    scan: "长按识别二维码",
+    readSummary: "查看中文要点与原始出处",
+    readFulltext: "阅读全文、中文译文与原文链接",
+    tagline: SITE.tagline,
+  },
+  en: {
+    score: (n: number) => `Top Pick · AI score ${n}`,
+    source: (name: string) => `Source: ${name}`,
+    scan: "Scan to read",
+    readSummary: "The summary and a link to the original",
+    readFulltext: "Full text, summary and a link to the original",
+    tagline: ENGLISH?.tagline ?? SITE.tagline,
+  },
 };
 
 /** Every word a poster shows: its text, and its own words in the poster's language. */
@@ -43,7 +59,8 @@ export function posterText(p: Poster): PosterText {
   const words = WORDS[p.lang ?? "zh"];
   const text = p.lang === "en" && !needsEnglish(p.title) && !needsEnglish(p.summary) ? englishText(p) : chineseText(p, words);
   return {
-    ...text, score: p.score !== null ? words.score(Math.round(p.score)) : null, scan: words.scan, read: words.read,
+    ...text, score: p.score !== null ? words.score(Math.round(p.score)) : null, scan: words.scan,
+    read: p.hasFulltext ? words.readFulltext : words.readSummary,
     footer: `${SITE.name} · ${words.tagline}`, date: p.date, host: SITE_HOST,
   };
 }

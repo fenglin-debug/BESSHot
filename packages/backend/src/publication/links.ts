@@ -9,5 +9,12 @@ export const storyUrl = (publicId: string, lang: Locale = "zh"): string => siteU
 export const dailyUrl = (date: string, lang: Locale = "zh"): string => siteUrl(`/daily/${date}`, lang);
 export const periodUrl = (kind: "weekly" | "monthly", key: string, lang: Locale = "zh"): string => siteUrl(`/${kind}/${key}`, lang);
 
+/** Appends or updates `utm_source` on a share/distribution URL without altering canonical helpers. */
+export function withUtmSource(url: string, source: string): string {
+  const target = new URL(url);
+  target.searchParams.set("utm_source", source);
+  return target.toString();
+}
+
 /** A story's v1 address as v1 links it (related stories' links.api). */
 export const v1StoryApiUrl = (publicId: string): string => siteUrl(`/api/v1/stories/${publicId}`);

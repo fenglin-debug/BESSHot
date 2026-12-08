@@ -9,20 +9,22 @@ import type { OgCard } from '../media/og.ts';
 import type { Poster } from '../media/poster.ts';
 import { sql } from '../db.ts';
 import { inEnglish } from './english.ts';
-import { itemUrl } from './links.ts';
+import { itemUrl, withUtmSource } from './links.ts';
 import { hasItemPage, publicSourceName } from './rules.ts';
 
 export async function loadItemShare(id: string, lang: Locale = 'zh') {
   const [row] = await sql<{
     id: string; title: string; summary: string | null; category: CategoryKey | null; selected: boolean;
     score: number | null; timeline_at: Date; source_name: string; source_mode: string; visibility: string;
+    body_mode: 'full' | 'summary';
   }[]>`SELECT p.article_id AS id, p.title, p.summary, p.category, p.selected, p.score, p.timeline_at,
-      s.name AS source_name, s.participation_mode AS source_mode, p.visibility
+      s.name AS source_name, s.participation_mode AS source_mode, p.visibility, p.body_mode
     FROM publications p JOIN sources s ON s.id = p.source_id WHERE p.article_id = ${id}`;
   if (!row || !hasItemPage({ visibility: row.visibility, sourceMode: row.source_mode })) return null;
   const summaryOnly = row.visibility === 'summary-only';
   const share = { id: row.id, title: row.title, summary: row.summary, category: summaryOnly ? null : row.category, selected: !summaryOnly && row.selected,
     score: summaryOnly || row.score === null ? null : Math.round(Number(row.score)), timelineAt: row.timeline_at.toISOString(),
+    hasFulltext: !summaryOnly && row.body_mode === 'full',
     source: { name: publicSourceName(row.source_name) } };
   if (lang === 'zh') return share;
   // Title and summary together, as on the page; the source by its English name.
@@ -55,19 +57,20 @@ export async function loadItemOgCard(id: string, lang: Locale = 'zh'): Promise<O
   };
 }
 
-/** The article's phone poster: its QR code opens the article's page in the poster's language. */
+/** The article's phone poster: its QR code opens the article's page in the poster's language with poster UTM attribution. */
 export async function loadItemPoster(id: string, lang: Locale = 'zh'): Promise<Poster | null> {
   const d = await loadItemShare(id, lang);
   if (!d) return null;
   const en = lang === 'en';
   return {
-    url: itemUrl(d.id, lang),
+    url: withUtmSource(itemUrl(d.id, lang), 'poster'),
     kicker: d.category ? categoryLabel(d.category, lang) : withSubject(en ? 'News' : '动态'),
     title: d.title,
     summary: d.summary,
     source: d.source.name,
     date: en ? longDateEn(beijingDate(d.timelineAt)) : beijingDate(d.timelineAt),
     score: d.selected && ITEM_COPY.showScore ? d.score : null,
+    hasFulltext: d.hasFulltext,
     // Only an English poster says so: a Chinese one keeps the cache key it had.
     ...(en ? { lang: 'en' as const } : {}),
   };

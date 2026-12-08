@@ -92,6 +92,14 @@ export const SITE = {
   crawlerName: "BESSHotBot/1.0",
 } as const;
 
+/** 首页首屏定位说明：告诉首次来访的读者这个站服务谁、交付什么。 */
+export const HOME = {
+  /** 服务对象。 */
+  audience: "全球储能行业从业者与出海团队",
+  /** 交付内容与出刊节奏（只写可核实的事实）。 */
+  summary: `海外储能政策、招标、项目与产业链动态，${EDITION_WHEN.daily} 出日报，免费免注册。`,
+} as const;
+
 /** 使用规则和隐私说明两页（正文在 pages/ 里）。 */
 export const POLICY = {
   terms: {

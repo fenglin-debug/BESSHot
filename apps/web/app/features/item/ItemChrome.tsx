@@ -50,22 +50,24 @@ export function sharesBySheet(): boolean {
 }
 
 /** 分享: the system share sheet where there is one; otherwise, or when it fails other than by the reader cancelling, the link is copied. */
-export async function shareOrCopy(item: Pick<SiteItemDetail, "id" | "title">, locale: Locale, notify: (text: string, problem?: boolean) => void): Promise<void> {
+export async function shareOrCopy(item: Pick<SiteItemDetail, "id" | "title">, locale: Locale, notify: (text: string, problem?: boolean) => void): Promise<boolean> {
   const t = translator(locale);
   const url = `${siteUrl()}${localizePath(`/items/${item.id}`, locale)}`;
   if (sharesBySheet()) {
     try {
       await navigator.share({ title: item.title, url });
-      return;
+      return true;
     } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") return;
+      if (e instanceof DOMException && e.name === "AbortError") return false;
     }
   }
   try {
     await copyText(`${item.title}\n${url}`);
     notify(t("链接已复制", "Link copied"));
+    return true;
   } catch {
     notify(t("复制失败", "Couldn't copy"), true);
+    return false;
   }
 }
 

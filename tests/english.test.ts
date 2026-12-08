@@ -546,7 +546,9 @@ test("the English pages' share images: articles, posters, issues, events, topics
   assert.deepEqual(hanIn(JSON.stringify([card, cardText(card!)])), [], "an article's English card says nothing in Chinese, as drawn too");
   assert.equal(card!.badge?.label, "AI score");
   const poster = await loadItemPoster(site.a, "en");
-  assert.ok(poster!.url.endsWith(`/en/items/${site.a}`), "its poster's code opens the English page");
+  const posterUrl = new URL(poster!.url);
+  assert.equal(posterUrl.pathname, `/en/items/${site.a}`, "its poster's code opens the English page");
+  assert.equal(posterUrl.searchParams.get("utm_source"), "poster", "its poster QR carries poster attribution");
   assert.deepEqual(hanIn(JSON.stringify(posterText(poster!))), [], "and every word drawn on the poster is English");
   assert.equal(posterText((await loadItemPoster(site.a))!).scan, "长按识别二维码", "the Chinese poster is as it was");
   const zhCard = await loadItemOgCard(site.a);

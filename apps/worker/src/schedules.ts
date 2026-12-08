@@ -1,6 +1,6 @@
 // Cron-style schedules (Asia/Shanghai), the engine's and then the site's modules'. Each run is recorded in
 // job_runs; missed slots run once.
-import { collectionEnabled } from "@aihot/backend/config";
+import { collectionEnabled, config } from "@aihot/backend/config";
 import { BEIJING_TIMEZONE } from "@aihot/contracts/time";
 import type { PgBoss } from "pg-boss";
 import { ensureQueue, recordRun } from "@aihot/backend/jobs/queue";
@@ -17,6 +17,7 @@ import { refreshSourceIcons } from "@aihot/backend/sources/icons";
 import { computeHotRanking, snapshotHeat } from "@aihot/backend/events/hot";
 import { linkRelatedStories } from "@aihot/backend/events/consolidate";
 import { composeDueReports } from "@aihot/backend/reports/compose";
+import { pushDueDailyDigest } from "@aihot/backend/notify/daily-digest";
 import { dailyRetention } from "@aihot/backend/operations/retention";
 import { submitIndexNow } from "@aihot/backend/operations/indexnow";
 import { submitBaiduPush } from "@aihot/backend/operations/baidu-push";
@@ -38,6 +39,8 @@ const ENGINE_SCHEDULES: Scheduled[] = [
   // Every issue that is due and not written yet, each from its edition time (site/site.ts EDITION_TIMES)
   // at the next half hour; a missed or failed one at the next run.
   { name: "reports.compose", cron: "0,30 * * * *", missed: "once", run: () => composeDueReports() },
+  // Decoupled WeCom daily report digest: never runs inside report publication transactions; gated by WECOM_DAILY_DIGEST_ENABLED.
+  { name: "notify.daily-digest", cron: "5,35 * * * *", run: () => pushDueDailyDigest(), when: () => config.wecomDailyDigestEnabled },
   // The deletions the privacy notice promises, once their retention periods are over.
   { name: "ops.retention", cron: "30 3 * * *", missed: "once", run: () => dailyRetention() },
   // IndexNow for added, changed and removed discovery URLs, hourly so a new story or report reaches Bing,

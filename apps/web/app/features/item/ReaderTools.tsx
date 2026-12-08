@@ -49,7 +49,7 @@ function useReadingDown(): boolean {
 function Tool({ icon, label, onClick, href, pressed }: { icon: ReactNode; label: string; onClick?: () => void; href?: string; pressed?: boolean }) {
   const cls = `flex flex-col items-center justify-center gap-[2px] text-ui-micro-8 transition-[color,opacity] active:opacity-50 disabled:opacity-40 ${pressed ? "font-semibold text-accent" : "text-ink-3"}`;
   return href ? (
-    <a href={href} target="_blank" rel="noopener noreferrer" className={cls}>
+    <a href={href} target="_blank" rel="noopener noreferrer" onClick={onClick} className={cls}>
       {icon}
       {label}
     </a>
@@ -61,7 +61,7 @@ function Tool({ icon, label, onClick, href, pressed }: { icon: ReactNode; label:
   );
 }
 
-export function ReaderToolbar({ item, originalUrl, originalLabel, onOutline, onShare }: {
+export function ReaderToolbar({ item, originalUrl, originalLabel, onOutline, onShare, onOriginalClick }: {
   item: Starrable;
   /** Missing while the article is still loading. */
   originalUrl?: string;
@@ -69,6 +69,7 @@ export function ReaderToolbar({ item, originalUrl, originalLabel, onOutline, onS
   /** Long reads: opens the outline. */
   onOutline?: () => void;
   onShare: () => void;
+  onOriginalClick?: () => void;
 }) {
   const t = useT();
   const hidden = useReadingDown();
@@ -91,7 +92,7 @@ export function ReaderToolbar({ item, originalUrl, originalLabel, onOutline, onS
         />
         {onOutline && <Tool onClick={onOutline} label={t("目录", "Contents")} icon={<IconList size={22} />} />}
         <Tool onClick={onShare} label={t("分享", "Share")} icon={<IconShare size={22} />} />
-        {originalUrl ? <Tool href={originalUrl} label={originalLabel} icon={<IconExternal size={22} />} /> : <Tool label={originalLabel} icon={<IconExternal size={22} />} />}
+        {originalUrl ? <Tool href={originalUrl} onClick={onOriginalClick} label={originalLabel} icon={<IconExternal size={22} />} /> : <Tool label={originalLabel} icon={<IconExternal size={22} />} />}
       </div>
     </nav>
   );

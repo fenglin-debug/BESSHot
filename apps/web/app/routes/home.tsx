@@ -1,5 +1,6 @@
 import { redirect, useLoaderData } from "react-router";
-import { SITE } from "@aihot/site";
+import { HOME, SITE } from "@aihot/site";
+import { ENGLISH } from "@aihot/contracts/english";
 import type { Route } from "./+types/home";
 import type { TimelineResponse } from "@aihot/contracts/site";
 import { displayTagIn } from "@aihot/contracts/taxonomy";
@@ -58,6 +59,15 @@ export default function Home() {
         </h1>
         {filters.tag && <TagClear base="/" tag={filters.tag} />}
       </div>
+      {!hasFeedFilters(filters) && (
+        <p className="mb-3 border-b border-line pb-3 text-ui-label leading-[1.65] text-ink-3 lg:mb-0 lg:mt-1.5 lg:border-b-0 lg:pb-0 lg:text-ui-body-sm">
+          <span className="font-medium text-ink-2">
+            {t(`面向${HOME.audience}`, `For global ${SITE.subject} professionals and overseas teams`)}
+          </span>
+          <span className="mx-1.5 text-ink-4" aria-hidden="true">·</span>
+          <span>{t(HOME.summary, ENGLISH?.description ?? HOME.summary)}</span>
+        </p>
+      )}
       <div className="mb-5 mt-4 hidden items-center justify-between gap-4 lg:flex">
         <CategoryTabs base="/" category={filters.category} channel={filters.channel} layoutId="home-cat-desk" className="min-w-0" />
         <SearchField keep={filterKeep(filters)} />

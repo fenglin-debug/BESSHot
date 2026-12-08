@@ -19,13 +19,15 @@ export interface DeliveryRequest {
   dedupeKey: string;
   /** When the underlying content appeared; older than a target's enabled_at means skip. */
   contentAt: Date;
-  card: unknown;
+  card?: unknown;
   /** The same content as DingTalk markdown; a dingtalk_webhook target without one records a skip. */
   dingtalk?: unknown;
   /** The same content as WeCom markdown; a wecom_webhook target without one records a skip. */
   wecom?: unknown;
   /** A follow-up may only belong to one of the content groups. */
   targetKey?: string;
+  /** Restricts delivery to one channel kind (e.g. WeCom-only daily digests). */
+  targetKind?: Target["kind"];
   /**
    * Other subjects that stand for the same news (the other reports of the fact): a target that was
    * already sent one of them, or may have been, is not sent this one.
@@ -41,7 +43,10 @@ interface Target {
 }
 
 /** Each channel has its own safety valve; a target of a channel whose valve is off records skips. */
-export function pushEnabled(kind: string): boolean {
+export function pushEnabled(kind: string, subjectKind = "selected"): boolean {
+  if (subjectKind === "daily_report") {
+    return kind === "wecom_webhook" ? config.wecomDailyDigestEnabled : false;
+  }
   return kind === "feishu_webhook" ? config.feishuContentPushEnabled
     : kind === "dingtalk_webhook" ? config.dingtalkContentPushEnabled
       : kind === "wecom_webhook" ? config.wecomContentPushEnabled : false;
@@ -78,7 +83,8 @@ export async function deliverContent(req: DeliveryRequest, now = new Date()): Pr
   // still counts, even when the dedupe key changes. Other kinds of push keep their own keys.
   const sentSubjects = req.subjectKind === "selected" ? [req.subjectId, ...(req.siblings ?? [])] : (req.siblings ?? []);
   const targets = await sql<{ key: string; kind: string }[]>`SELECT key, kind FROM notify_targets WHERE purpose = 'content' AND enabled
-    AND (${req.targetKey ?? null}::text IS NULL OR key = ${req.targetKey ?? null}) ORDER BY key`;
+    AND (${req.targetKey ?? null}::text IS NULL OR key = ${req.targetKey ?? null})
+    AND (${req.targetKind ?? null}::text IS NULL OR kind = ${req.targetKind ?? null}) ORDER BY key`;
   const results: Array<{ target: string; status: string }> = [];
   for (const target of targets) {
     // The preceding target can take seconds to answer. Re-read before each send so a withdrawal,
@@ -108,7 +114,7 @@ export async function deliverContent(req: DeliveryRequest, now = new Date()): Pr
     });
     if (!claim) continue;
     const { id, target: t } = claim;
-    if (!pushEnabled(t.kind)) {
+    if (!pushEnabled(t.kind, req.subjectKind)) {
       await sql`UPDATE deliveries SET status = 'skipped', response = 'content push disabled', updated_at = now() WHERE id = ${id}`;
       results.push({ target: t.key, status: "skipped" });
       continue;
@@ -140,7 +146,7 @@ export async function resendDelivery(id: number, version?: string): Promise<{ st
     FROM deliveries d JOIN notify_targets t ON t.key = d.target_key WHERE d.id = ${id}`;
   if (!d) throw new Error(`delivery ${id} not found`);
   if (d.status !== "unknown" && d.status !== "failed") throw new Conflict("这条投递不需要处理");
-  if (!pushEnabled(d.kind)) throw new Error("content push is disabled in this environment");
+  if (!pushEnabled(d.kind, d.subject_kind)) throw new Error("content push is disabled in this environment");
   if (!d.enabled) throw new Conflict("这个推送群已停用");
   const current = d.subject_kind === "selected" ? await selectedContent(d.subject_id) : null;
   if (current && (current.status !== "ready" || (d.enabled_at && current.article.discovered_at < d.enabled_at))) {

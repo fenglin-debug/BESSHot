@@ -6,27 +6,35 @@
 // and the neighbours; line parts stories, columns and list rows. Nothing is set in solid ink. Stories
 // sit in rows of two whose rules run across the page, each story as tall as its neighbour.
 import { IntentLink } from "../../components/ui/IntentLink";
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { REPORT_NAMES, reportDateLabel, reportDateLabelEn, type ReportCitation, type ReportDetail, type ReportNavigationEntry } from "@aihot/contracts/reports";
-import { REPORTS, SEO_TITLES, SITE, subjectAfter, withSubject } from "@aihot/site";
+import { ABOUT, EDITION_WHEN, REPORTS, SEO_TITLES, SITE, subjectAfter, withSubject } from "@aihot/site";
 import { ENGLISH } from "@aihot/contracts/english";
 import { linkMentions, type MentionRun } from "@aihot/contracts/mentions";
 import { sectionLabelIn } from "@aihot/contracts/taxonomy";
 import { MentionText } from "../../components/ui/MentionText";
 import { Badge } from "../../components/ui/Badge";
-import { IconArrowLeft, IconArrowRight, IconArrowUpRight } from "../../components/icons";
+import { buttonClass } from "../../components/ui/Controls";
+import { IconArrowLeft, IconArrowRight, IconArrowUpRight, IconCheck, IconCopy } from "../../components/icons";
 import { Kicker } from "../../components/ui/Kicker";
 import type { OutlineEntry } from "../../components/ui/OutlineSheet";
 import { SourceAvatar } from "../../components/ui/SourceAvatar";
 import { Halftone } from "./Halftone";
 import { Nameplate } from "./Nameplate";
 import { IssueDots } from "./IssueDots";
+import { formatReportBrief } from "./brief";
+import { hasContactEntry } from "../contact/ContactSheet";
 import { Picture } from "../../components/ui/Picture";
+import { copyText } from "../../lib/clipboard";
+import { reportClick } from "../../lib/clicks";
 import { formatCount, monthDay } from "../../lib/format.ts";
+import { siteUrl } from "../../lib/seo";
 import { EDITION, MOTTO, dateLine, dateMark, headline, kindName, metricItems, neighbourLabel, reportPath, shortDay } from "./format";
 import { Link } from "../../lib/link";
 import { L, translator, useLocale, useT, type Locale } from "../../lib/i18n";
 import { jumpTo } from "../../lib/motion";
+
+const ContactSheet = lazy(() => import("../contact/ContactSheet"));
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const keyOf = (c: ReportCitation) => c.itemId ?? (c.sourceUrl || c.title);
@@ -110,7 +118,14 @@ function Source({ c, size = 16 }: { c: ReportCitation; size?: number }) {
 function Original({ c, className = "" }: { c: ReportCitation; className?: string }) {
   const t = useT();
   return (
-    <a href={c.sourceUrl} target="_blank" rel="noopener noreferrer" aria-label={t(`阅读${c.sourceName}原文：${c.title}（新标签页）`, `Read the original from ${c.sourceName}: ${c.title} (new tab)`)} className={`${LINK} text-ui-caption-lg text-ink-3 ${className}`}>
+    <a
+      href={c.sourceUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={() => reportClick("outbound:report-original")}
+      aria-label={t(`阅读${c.sourceName}原文：${c.title}（新标签页）`, `Read the original from ${c.sourceName}: ${c.title} (new tab)`)}
+      className={`${LINK} text-ui-caption-lg text-ink-3 ${className}`}
+    >
       {t("原文 ", "Original ")}<IconArrowUpRight size={12} />
     </a>
   );
@@ -377,7 +392,12 @@ function FrontPage({ report, pages, leadStory, count }: { report: ReportDetail; 
                 }
                 return (
                   <li key={keyOf(h)}>
-                    <Link to={to} viewTransition={to.startsWith("/")} onClick={to.startsWith("#") ? (e) => jumpTo(e, to.slice(1)) : undefined} className="group flex gap-3.5 border-b border-line py-4">
+                    <Link
+                      to={to}
+                      viewTransition={to.startsWith("/")}
+                      onClick={to.startsWith("#") ? (e) => jumpTo(e, to.slice(1)) : !to.startsWith("/") ? () => reportClick("outbound:report-original") : undefined}
+                      className="group flex gap-3.5 border-b border-line py-4"
+                    >
                       <span className="num w-6 shrink-0 text-ui-title-2 font-black leading-[0.95] tracking-[-0.03em] text-accent">{i + 1}</span>
                       <span className="min-w-0">
                         <span className="block text-ui-body font-bold leading-[1.55] text-ink transition-colors group-hover:text-accent">{h.title}</span>
@@ -514,6 +534,87 @@ export function reportOutline(report: ReportDetail, locale: Locale): OutlineEntr
   ];
 }
 
+/** Single primary conversion action + one secondary copy-briefing utility at the end of an issue. */
+function ReportFooterActions({ report, quiet }: { report: ReportDetail; quiet: boolean }) {
+  const locale = useLocale();
+  const t = useT();
+  const [contactRequested, setContactRequested] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const showJoin = locale === "zh" && hasContactEntry;
+  const closeContact = useCallback(() => setContactOpen(false), []);
+
+  useEffect(() => {
+    if (copyState === "idle") return;
+    const timer = setTimeout(() => setCopyState("idle"), 2200);
+    return () => clearTimeout(timer);
+  }, [copyState]);
+
+  const openJoin = () => {
+    reportClick("cta:report-join-open");
+    setContactRequested(true);
+    setContactOpen(true);
+  };
+
+  const copyBrief = async () => {
+    try {
+      await copyText(formatReportBrief(report, siteUrl(), locale));
+      reportClick("share:report-copy-brief");
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  };
+
+  if (!showJoin && quiet) return null;
+
+  const groupName = ABOUT.maker?.feishu?.title ?? ABOUT.maker?.wechat?.title ?? "";
+  const mpName = ABOUT.maker?.wechat?.title ?? "";
+  const subline = showJoin
+    ? t(
+      mpName && mpName !== groupName
+        ? `加入「${groupName}」或关注「${mpName}」，免费获取海外政策、招标与项目动态。`
+        : `加入「${groupName}」，免费获取海外政策、招标与项目动态。`,
+      `Follow ${SITE.name} for overseas ${SITE.subject} policy, tenders and project updates.`,
+    )
+    : t("一键复制本期核心要点，方便直接转发到工作群。", "Copy a concise, source-attributed summary to share with your team.");
+
+  return (
+    <>
+      <div className="mx-auto mt-6 max-w-[680px] well rounded-card px-5 py-5 text-left sm:flex sm:items-center sm:justify-between sm:gap-6">
+        <div className="min-w-0">
+          <div className="text-ui-body font-semibold text-ink">
+            {t(<>{EDITION_WHEN.daily} 同步全球{SITE.subject}精选与日报</>, <>Daily global {SITE.subject} briefing at 08:00 CST</>)}
+          </div>
+          <p className="mt-1 text-ui-label leading-[1.65] text-ink-3">{subline}</p>
+        </div>
+        <div className="mt-4 flex shrink-0 flex-wrap items-center gap-2.5 sm:mt-0 sm:flex-nowrap">
+          {showJoin && (
+            <button type="button" onClick={openJoin} className={buttonClass("primary", "md")}>
+              {t(`加入${groupName}`, "Join community")}
+            </button>
+          )}
+          {!quiet && (
+            <button type="button" onClick={() => void copyBrief()} className={buttonClass(showJoin ? "secondary" : "primary", "md")}>
+              {copyState === "copied" ? <IconCheck size={14} /> : <IconCopy size={14} />}
+              {copyState === "copied"
+                ? t("已复制群简报", "Brief copied")
+                : copyState === "failed"
+                  ? t("复制失败", "Copy failed")
+                  : t("复制群简报", "Copy group brief")}
+            </button>
+          )}
+        </div>
+      </div>
+      {contactRequested && (
+        <Suspense fallback={null}>
+          <ContactSheet open={contactOpen} onClose={closeContact} />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
 export function ReportPaper({ report, index }: { report: ReportDetail; index: ReportNavigationEntry[] }) {
   const locale = useLocale();
   const t = useT();
@@ -588,7 +689,8 @@ export function ReportPaper({ report, index }: { report: ReportDetail; index: Re
       {!daily && <History report={report} index={index} />}
       <footer className="py-10 text-center">
         <div className={`text-ui-label font-semibold ${t("tracking-[0.6em]", "uppercase tracking-[0.08em]")} text-ink-4`}>{t("（本期完）", "— End of issue —")}</div>
-        <p className="mt-3 text-ui-caption text-ink-4">
+        <ReportFooterActions report={report} quiet={quiet} />
+        <p className="mt-6 text-ui-caption text-ink-4">
           {t(
             <>{`${SITE.name} `}{REPORT_NAMES[report.kind]}根据公开报道自动{daily ? "整理" : "汇总"}，每条都附原文 ·{" "}</>,
             <>{`${SITE.name} ${kindName(report.kind, locale)} is ${daily ? "compiled" : "summarized"} automatically from public reporting, with every item linked to its source · `}</>,

@@ -9,10 +9,13 @@ import { closeDb, sql } from "@aihot/backend/db";
 import { stopBoss } from "@aihot/backend/jobs/queue";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { deliverContent, ensureContentTargets, resendDelivery } from "@aihot/backend/notify/deliver";
+import { dailyDigestDedupeKey, pushDailyDigest, pushDueDailyDigest } from "@aihot/backend/notify/daily-digest";
 import { pushSelected } from "@aihot/backend/notify/selected";
 import { clipWecomMarkdown, wecomMarkdown } from "@aihot/backend/notify/wecom";
 import { publishArticle } from "@aihot/backend/publication/publish";
-import { itemUrl } from "@aihot/backend/publication/links";
+import { dailyUrl, itemUrl, withUtmSource } from "@aihot/backend/publication/links";
+import { beijingAt } from "@aihot/contracts/time";
+import { EDITION_TIMES } from "@aihot/site";
 import { tag } from "./setup.ts";
 
 const T = tag();
@@ -46,9 +49,11 @@ before(async () => {
 after(async () => {
   globalThis.fetch = realFetch;
   config.wecomContentPushEnabled = false;
+  config.wecomDailyDigestEnabled = false;
   config.feishuContentPushEnabled = false;
   await sql`DELETE FROM deliveries WHERE target_key IN (${WECOM}, ${FEISHU})`;
   await sql`DELETE FROM notify_targets WHERE key IN (${WECOM}, ${FEISHU})`;
+  await sql`DELETE FROM reports WHERE kind = 'daily' AND key IN ('2099-06-15', '2099-06-16')`;
   await stopBoss();
   await closeDb();
 });
@@ -236,4 +241,90 @@ test("pushSelected delays a selected article until visible_after has passed", as
   assert.deepEqual(await pushSelected(unreleased), { status: "skipped", reason: "not released" });
   assert.equal(posted.length, 0);
   config.wecomContentPushEnabled = false;
+});
+
+test("WeCom daily digest is gated by WECOM_DAILY_DIGEST_ENABLED, deduplicated per date, and ignores backfills or quiet days", async () => {
+  const date = "2099-06-15";
+  const quietDate = "2099-06-16";
+  const atEdition = new Date(beijingAt(date, EDITION_TIMES.daily).getTime() + 5 * 60_000);
+  const beforeEdition = new Date(beijingAt(date, EDITION_TIMES.daily).getTime() - 5 * 60_000);
+  const generatedAt = new Date(beijingAt(date, EDITION_TIMES.daily).getTime() + 60_000);
+
+  await sql`DELETE FROM reports WHERE kind = 'daily' AND key IN (${date}, ${quietDate})`;
+  await sql`INSERT INTO reports (kind, key, issue_number, window_start, window_end, content, generated_at)
+    VALUES ('daily', ${date}, 901, ${new Date(generatedAt.getTime() - 86400_000)}, ${generatedAt}, ${sql.json({
+      date,
+      lead: { title: "英国批准首批长时储能项目", leadParagraph: "Ofgem 公布首批 16 个入选项目。" },
+      leadItemId: null,
+      highlights: [],
+      sections: [{
+        key: "policy",
+        label: "政策与市场",
+        items: [
+          { itemId: null, title: "英国批准首批长时储能项目", summary: "Ofgem 公布首批 16 个入选项目。", sourceName: "Ofgem", sourceUrl: "https://www.ofgem.gov.uk/example" },
+          { itemId: null, title: "澳大利亚 CIS 授标 6.5 GWh 储能", summary: "17 个项目获得支持。", sourceName: "ESS News", sourceUrl: "https://www.ess-news.com/example" },
+        ],
+      }],
+      flashes: [],
+      metrics: { totalEvents: 2, sourcesCount: 2, firstPartyEvents: 1 },
+    })}, ${generatedAt})`;
+  await sql`INSERT INTO reports (kind, key, issue_number, window_start, window_end, content, generated_at)
+    VALUES ('daily', ${quietDate}, 902, ${generatedAt}, ${new Date(generatedAt.getTime() + 86400_000)}, ${sql.json({
+      date: quietDate,
+      lead: { title: "今日安静，无大事发生", leadParagraph: "过去 24 小时无新增大事。" },
+      leadItemId: null,
+      highlights: [],
+      sections: [],
+      flashes: [],
+      metrics: { totalEvents: 0, sourcesCount: 0, firstPartyEvents: 0 },
+    })}, ${new Date(generatedAt.getTime() + 86400_000)})`;
+
+  await target(WECOM, "wecom_webhook", "WECOM_PUSH_WEBHOOK_URL", new Date(generatedAt.getTime() - 3600_000));
+  await target(FEISHU, "feishu_webhook", "FEISHU_PUSH_WEBHOOK_URL", new Date(generatedAt.getTime() - 3600_000));
+
+  try {
+    // Safety valve OFF by default: never sends.
+    posted.length = 0;
+    config.wecomDailyDigestEnabled = false;
+    config.wecomContentPushEnabled = false;
+    config.feishuContentPushEnabled = true;
+    assert.deepEqual(await pushDailyDigest(date, atEdition), { status: "skipped", reason: "daily digest disabled" });
+    assert.equal(posted.length, 0);
+
+    // Valve ON (even while WECOM_CONTENT_PUSH_ENABLED is OFF): sends once to WeCom only.
+    config.wecomDailyDigestEnabled = true;
+    assert.deepEqual(await pushDueDailyDigest(beforeEdition), { status: "skipped", reason: "before edition time" });
+    assert.equal(posted.length, 0);
+
+    const first = await pushDueDailyDigest(atEdition);
+    assert.equal(first.status, "pushed");
+    assert.equal(posted.length, 1, "only WeCom target receives daily digest, not Feishu");
+    assert.equal(posted[0]!.url, WECOM_URL);
+    const md = (posted[0]!.body as { markdown: { content: string } }).markdown.content;
+    assert.match(md, /英国批准首批长时储能项目/);
+    assert.match(md, /Ofgem/);
+    assert.match(md, /https:\/\/www\.ofgem\.gov\.uk\/example/);
+    assert.ok(md.includes(withUtmSource(dailyUrl(date), "wecom_daily")));
+
+    const [delivery] = await sql<{ subject_kind: string; subject_id: string; dedupe_key: string; status: string }[]>`
+      SELECT subject_kind, subject_id, dedupe_key, status FROM deliveries WHERE target_key = ${WECOM} AND dedupe_key = ${dailyDigestDedupeKey(date)}`;
+    assert.deepEqual(delivery, { subject_kind: "daily_report", subject_id: date, dedupe_key: `daily_report:${date}`, status: "sent" });
+
+    // Retry / regeneration on the same date never double-sends.
+    posted.length = 0;
+    const second = await pushDailyDigest(date, atEdition);
+    assert.equal(second.status, "skipped");
+    assert.equal(posted.length, 0);
+
+    // Backfill date (different Beijing day) is skipped.
+    assert.deepEqual(await pushDailyDigest(date, new Date(atEdition.getTime() + 86400_000)), { status: "skipped", reason: "not today" });
+    assert.equal(posted.length, 0);
+
+    // Quiet day is skipped without pushing empty message.
+    assert.deepEqual(await pushDailyDigest(quietDate, new Date(atEdition.getTime() + 86400_000)), { status: "skipped", reason: "quiet day" });
+    assert.equal(posted.length, 0);
+  } finally {
+    config.wecomDailyDigestEnabled = false;
+    config.feishuContentPushEnabled = false;
+  }
 });

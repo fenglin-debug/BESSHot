@@ -6,7 +6,7 @@ import { REPORT_NAMES, reportDateLabel } from "@aihot/contracts/reports";
 import type { FeedItemSummary, SiteItemDetail, StoryFollowupsResponse } from "@aihot/contracts/site";
 import { categoryLabel, displayTagIn, topicName } from "@aihot/contracts/taxonomy";
 import { monthDayEn } from "@aihot/contracts/time";
-import { ITEM_COPY, SITE, withSubject } from "@aihot/site";
+import { ABOUT, EDITION_WHEN, ITEM_COPY, SITE, withSubject } from "@aihot/site";
 import { ENGLISH } from "@aihot/contracts/english";
 import { linkMentions } from "@aihot/contracts/mentions";
 import { loadItemPage } from "../features/item/page.server";
@@ -16,13 +16,16 @@ import { useHydrated } from "../lib/hydration";
 import { fullDateTime, timeAgo } from "../lib/format";
 import { markRead } from "../lib/local-state";
 import { copyText } from "../lib/clipboard";
+import { reportClick } from "../lib/clicks";
 import { SameEventBadge, SelectedBadge } from "../components/ui/Badge";
+import { buttonClass } from "../components/ui/Controls";
 import { ScoreLabel, shownScore } from "../components/ui/Score";
 import { PillTabs } from "../components/ui/Tabs";
 import { ArticleLayout, RailSection, useContainedScroll } from "../components/ui/Page";
 import { Menu, MenuItem } from "../components/ui/Menu";
 import { StarButton } from "../features/feed/parts";
 import { GroupButton, GroupSources } from "../features/feed/ReadingGroup";
+import { hasContactEntry } from "../features/contact/ContactSheet";
 import { StoryFollowups } from "../features/item/StoryFollowups";
 import { MediaGallery } from "../features/item/MediaGallery";
 import { QuotedPost } from "../features/item/QuotedPost";
@@ -44,6 +47,7 @@ export const handle: Screen = { home: "featured", toolbar: true };
 export { pageHeaders as headers } from "../lib/api.server";
 
 const PosterSheet = lazy(() => import("../features/item/PosterSheet"));
+const ContactSheet = lazy(() => import("../features/contact/ContactSheet"));
 
 export function loader({ params, request, pattern }: Route.LoaderArgs) {
   return loadItemPage(request, params.id, pattern.endsWith("/original") ? "original" : "default");
@@ -198,6 +202,8 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
   const lang = item.bodyLanguage;
   const [posterRequested, setPosterRequested] = useState(false);
   const [posterOpen, setPosterOpen] = useState(false);
+  const [contactRequested, setContactRequested] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
   const [toast, setToast] = useToast();
@@ -206,14 +212,26 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
   // place on the page stay; arriving at the article, it is just there.
   const switched = useSwapped(lang);
   const closePoster = useCallback(() => setPosterOpen(false), []);
+  const closeContact = useCallback(() => setContactOpen(false), []);
   const openPoster = () => {
+    reportClick("share:item-poster-open");
     setPosterRequested(true);
     setPosterOpen(true);
   };
-  const share = () => void shareOrCopy(item, locale, setToast);
+  const openContact = () => {
+    reportClick("cta:item-join-open");
+    setContactRequested(true);
+    setContactOpen(true);
+  };
+  const share = () => {
+    void shareOrCopy(item, locale, setToast).then((ok) => {
+      if (ok) reportClick("share:item-copy");
+    });
+  };
   const copyLink = async () => {
     try {
       await copyText(`${siteUrl()}${localizePath(`/items/${item.id}`, locale)}`);
+      reportClick("share:item-copy");
       setToast(t("链接已复制", "Link copied"));
     } catch {
       setToast(t("复制失败", "Couldn't copy"), true);
@@ -308,6 +326,7 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
       href={item.links.original}
       target="_blank"
       rel="noopener noreferrer"
+      onClick={() => reportClick("outbound:item-original")}
       className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-full border border-line-strong bg-surface px-3.5 text-ui-caption-lg font-medium text-ink-2 transition-colors hover:border-ink-4 hover:text-ink ${className}`}
     >
       {originalLabel} <IconExternal size={13} />
@@ -515,7 +534,7 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
 
           <p className="mt-8 text-ui-label text-ink-4">
             {t("来源：", "Source: ")}
-            <a href={item.links.original} target="_blank" rel="noopener noreferrer" className="text-ink-3 hover:text-accent">
+            <a href={item.links.original} target="_blank" rel="noopener noreferrer" onClick={() => reportClick("outbound:item-original")} className="text-ink-3 hover:text-accent">
               {isX ? item.x!.authorName : item.source.name}
             </a>
             <span> · {hostOf(item.links.original)}</span>
@@ -549,6 +568,37 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
               </ul>
             </section>
           )}
+
+          <aside className="mt-8 well rounded-card px-4 py-4 sm:flex sm:items-center sm:justify-between sm:gap-5">
+            <div className="min-w-0">
+              <div className="text-ui-body-sm font-semibold text-ink">
+                {t(<>{EDITION_WHEN.daily} 同步全球{SITE.subject}精选与日报</>, <>Daily global {SITE.subject} briefing</>)}
+              </div>
+              <p className="mt-1 text-ui-caption-lg leading-[1.65] text-ink-3">
+                {t(
+                  <>
+                    追踪海外政策、招标与项目动态，免费免注册；也可以先读
+                    <Link viewTransition to="/daily" className="text-accent hover:underline">
+                      今日日报
+                    </Link>
+                    。
+                  </>,
+                  <>Follow overseas {SITE.subject} policy, tenders and projects — free, no sign-up required.</>,
+                )}
+              </p>
+            </div>
+            <div className="mt-3 shrink-0 sm:mt-0">
+              {locale === "zh" && hasContactEntry ? (
+                <button type="button" onClick={openContact} className={buttonClass("primary", "sm")}>
+                  {t(`加入${ABOUT.maker?.feishu?.title ?? ABOUT.maker?.wechat?.title ?? ""}`, "Join community")}
+                </button>
+              ) : (
+                <Link viewTransition to="/daily" className={buttonClass("primary", "sm")}>
+                  {t("查看今日日报", "Read today's daily")}
+                </Link>
+              )}
+            </div>
+          </aside>
         </article>
       </ArticleLayout>
 
@@ -558,6 +608,7 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
         originalLabel={isX ? t("原推", "View on X") : t("原文", "Original")}
         onOutline={showOutline ? () => setOutlineOpen(true) : undefined}
         onShare={share}
+        onOriginalClick={() => reportClick("outbound:item-original")}
       />
       {showOutline && <OutlineSheet open={outlineOpen} onClose={() => setOutlineOpen(false)} outline={item.outline} />}
       <ActionsSheet open={actionsOpen} onClose={() => setActionsOpen(false)} rows={phoneActions} />
@@ -565,6 +616,11 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
       {posterRequested && (
         <Suspense fallback={null}>
           <PosterSheet id={item.id} title={item.title} open={posterOpen} onClose={closePoster} />
+        </Suspense>
+      )}
+      {contactRequested && (
+        <Suspense fallback={null}>
+          <ContactSheet open={contactOpen} onClose={closeContact} />
         </Suspense>
       )}
       <Toast text={toast} />
