@@ -1,0 +1,19 @@
+{
+  "name": "@aihot/project-tracker",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./module.ts",
+    "./server": "./server.ts",
+    "./web": "./web.tsx",
+    "./shared": "./shared.ts"
+  },
+  "dependencies": {
+    "@aihot/api": "*",
+    "@aihot/backend": "*",
+    "@aihot/contracts": "*",
+    "@aihot/site": "*",
+    "fastify": "5.12.7",
+    "zod": "4.6.6"
+  }
+}

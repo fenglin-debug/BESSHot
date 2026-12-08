@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS tracker_projects (
+  slug text PRIMARY KEY,
+  name text NOT NULL,
+  region text NOT NULL,
+  country text NOT NULL,
+  owner_developer text,
+  procurer_regulator text,
+  stage text NOT NULL,
+  tech_category text NOT NULL,
+  technology text NOT NULL,
+  power_mw double precision,
+  energy_mwh double precision,
+  duration_hours double precision,
+  scope_kind text NOT NULL DEFAULT 'project_total',
+  capacity_scope text NOT NULL,
+  capacity_confirmed boolean NOT NULL DEFAULT false,
+  next_milestone text,
+  evidence jsonb NOT NULL DEFAULT '[]'::jsonb,
+  verified_at date NOT NULL,
+  notes text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
