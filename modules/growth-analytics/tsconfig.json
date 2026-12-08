@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "include": [
+    "module.ts",
+    "shared.ts",
+    "server.ts",
+    "backend/**/*.ts",
+    "api/**/*.ts",
+    "tests/**/*.ts"
+  ]
+}
