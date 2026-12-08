@@ -133,7 +133,10 @@ function stagesOf(stats: SiteStats | null, t: Translate): Stage[] {
       title: t("成刊", "Publish"),
       figure: stats && <Figure n={stats.dailies} unit={t(REPORTS.metricUnits.reportsCovered, unitEn(stats.dailies, units?.reportsCovered, REPORTS.metricUnits.reportsCovered))} />,
       text: t(ABOUT.steps.publish, EN?.steps.publish ?? ABOUT.steps.publish),
-      note: t("也可以用 RSS、API、MCP 订阅", "Also available via RSS, API and MCP"),
+      note: t(
+        <Link viewTransition to="/agent" className="hover:text-accent">RSS · API · MCP 接入说明</Link>,
+        <Link viewTransition to="/agent" className="hover:text-accent">RSS · API · MCP guide</Link>,
+      ),
     },
   ];
 }

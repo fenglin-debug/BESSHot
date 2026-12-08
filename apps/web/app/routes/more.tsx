@@ -96,7 +96,7 @@ export default function MorePage() {
       <div className="wide:grid wide:grid-cols-2 wide:items-start wide:gap-x-4 2xl:grid-cols-3">
         <Group>
           {Account && <Account place="me" />}
-          <RowLink row={{ to: "/starred", label: L("收藏", "Saved"), icon: <IconBookmark size={20} />, detail: here && starred.length > 0 ? <span className="num">{starred.length}</span> : undefined }} />
+          <RowLink row={{ to: "/starred", label: L("我的收藏", "Saved"), icon: <IconBookmark size={20} />, detail: here && starred.length > 0 ? <span className="num">{starred.length}</span> : undefined }} />
           <li className="flex min-h-[56px] items-center gap-3 px-4 text-ui-body-lg font-medium text-ink">
             <span className="text-ink-3">
               <IconMoon size={20} />

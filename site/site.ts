@@ -136,10 +136,9 @@ export const POLICY = {
 /** 导航（电脑侧栏、手机底栏、“我的”页）。 */
 export const NAV = {
   /**
-   * 不放进导航的引擎入口，目前只支持热点榜（"/hot"）和主题（"/topics"）。页面照样能打开；原来回到它的返回按钮和链接改回精选，
-   * 写 "/hot" 时首页也不放当前热点。
+   * 不放进导航的引擎入口，目前只支持热点榜（"/hot"）和主题（"/topics"）。页面照样能打开；原来回到它的返回按钮和链接改回精选。
    */
-  hidden: [] as Array<"/hot" | "/topics">,
+  hidden: ["/hot", "/topics"] as Array<"/hot" | "/topics">,
 };
 
 /** 条目卡片和详情页上的几处说法和显示。 */
@@ -171,10 +170,10 @@ export const ABOUT = {
   sourcesFallback: "十几",
   /** 信源河动画下面的四个环节。 */
   steps: {
-    collect: "官方公告、专业媒体和招标门户都在看；更新越勤的源看得越勤，最快 15 分钟看一次。",
-    store: "抓到的都存下来，同一件事的报道归到一起，热点榜就是从这里算出来的。",
-    select: `模型先看是不是储能行业的事、有没有实际信息，再写中文标题、摘要和${ITEM_COPY.reasonLabel}；营销稿和重复转发进不来。`,
-    publish: `${EDITION_WHEN.daily} 出日报，${EDITION_WHEN.weekly} 出周报，${EDITION_WHEN.monthly} 出月报；最精选的几条会推到企业微信群。`,
+    collect: "盯住海外储能官方公告、行业媒体与招标门户，更新越勤的源抓得越勤，最快 15 分钟检查一次。",
+    store: "抓到的动态都会存档归类，同一件事的多篇报道自动归并，按欧洲、北美、南美、中东、澳洲、东南亚等区域和分类方便随时检索。",
+    select: `模型先判断是不是储能行业的事、有没有实质信息，再提炼中文标题、摘要和${ITEM_COPY.reasonLabel}；营销软文和重复转发进不来，重点海外项目与招标也会汇总到「项目跟踪」持续核验。`,
+    publish: `${EDITION_WHEN.daily} 出日报，${EDITION_WHEN.weekly} 出周报，${EDITION_WHEN.monthly} 出月报；支持一键复制群简报、生成分享海报、企业微信群同步，也可通过 RSS、API 和 MCP 接入。`,
   },
   /**
    * 作者块（选填），null 就不显示。
@@ -270,7 +269,7 @@ export const COMMUNITY_FEEDS: { dev: string[]; hn: string[] } = {
 /** 各页分享图（/og/pages/*.png）上的文字。主题目录页的那张按主题数自动生成。 */
 export const CARDS: Record<string, { kicker: string; title: string; subtitle: string; accent?: "hot" | "amber" }> = {
   site: { kicker: subjectAfter("每日", "精选"), title: SITE.tagline, subtitle: SITE.description },
-  all: { kicker: subjectAfter("全部", "动态"), title: "所有信源的最新动态，一站看完", subtitle: "按时间汇总各信源的最新动态，可按类别与标签筛选。" },
+  all: { kicker: subjectAfter("全部", "动态"), title: "所有信源的最新动态，一站看完", subtitle: "按时间汇总各信源的最新动态，可按类别、地区与标签筛选。" },
   hot: { kicker: "热点榜", title: "过去 48 小时，大家在讨论什么", subtitle: "热度指数、趋势与组成热度的公开来源。", accent: "hot" },
   daily: { kicker: withSubject("日报"), title: subjectAfter(`每天 ${spokenTime(EDITION_TIMES.daily)}，一份读得完的`, "日报"), subtitle: `${subjectAfter("前一天值得关注的", "动态")}。` },
   weekly: { kicker: withSubject("周报"), title: `一周${REPORTS.entry.noun}，一次看清`, subtitle: "本周的主线、重要发布与值得回看的讨论。" },

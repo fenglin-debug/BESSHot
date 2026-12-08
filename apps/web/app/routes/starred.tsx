@@ -19,7 +19,7 @@ import { webModules } from "../site-modules";
 import { Link } from "../lib/link";
 import { apiIn, L, localeOf, translator, useLocale, useT, type Text, type Translate } from "../lib/i18n";
 
-export const handle: Screen = { tab: "me", name: L("收藏", "Saved") };
+export const handle: Screen = { tab: "me", name: L("我的收藏", "Saved") };
 
 export function headers() {
   return edgeTtl(300);
@@ -138,10 +138,10 @@ export default function StarredPage() {
   const localNote = <p className="rounded-tile border border-line bg-surface px-4 py-2.5 text-ui-caption-lg text-ink-3">{t("不用登录，收藏直接存在这个浏览器里；清除浏览器数据或换设备都不会同步，换设备前可以先导出备份。", "No sign-in needed: saved items are kept in this browser. They don't carry over if you clear browser data or switch devices, so export a backup before you switch.")}</p>;
   return (
     <div className="pb-12">
-      <PhoneBar back={BACK} title={t("收藏", "Saved")} />
+      <PhoneBar back={BACK} title={t("我的收藏", "Saved")} />
       <header className="flex flex-col gap-2 pb-4 pt-3 sm:flex-row sm:items-start sm:justify-between lg:pt-1">
         <div>
-          <h1 data-page-title="" className="text-ui-heading-lg font-semibold leading-[1.3] text-ink">{t("收藏", "Saved")}</h1>
+          <h1 data-page-title="" className="text-ui-heading-lg font-semibold leading-[1.3] text-ink">{t("我的收藏", "Saved")}</h1>
           <p className="mt-1.5 text-ui-label text-ink-3">{t(`收藏的 ${SITE.name} 内容，适合稍后阅读和回看。`, `What you've saved on ${SITE.name}, to read later or come back to.`)}</p>
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:pt-1.5">

@@ -1,11 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
+import type { SiteContact } from "@aihot/contracts/site";
 import { IntentLink } from "../ui/IntentLink";
 import { useContainedScroll } from "../ui/Page";
-import { SITE } from "@aihot/site";
+import { ABOUT, SITE } from "@aihot/site";
 import { RingMark, Wordmark } from "@aihot/site/brand/Logo.tsx";
 import { useHydrated } from "../../lib/hydration";
 import { getReadIds, setChangelogSeen, useChangelogSeen } from "../../lib/local-state";
+import { reportClick } from "../../lib/clicks";
 import { activeSidebarItem, rail, railIsActive, sidebar, type NavItem } from "./nav";
 import { useScreen } from "./screens";
 import { MoreMenu } from "./MoreMenu";
@@ -13,6 +15,106 @@ import { Filings } from "./Filings";
 import { IconGithub } from "../icons";
 import { Link } from "../../lib/link";
 import { pagePath, useLocale, useT } from "../../lib/i18n";
+
+/** Matches the wide desktop sidebar breakpoint in app.css (--breakpoint-wide: 941px). */
+const WIDE_SIDEBAR_MEDIA = "(min-width: 941px)";
+
+let cachedSidebarContact: SiteContact | null | undefined;
+let inflightSidebarContact: Promise<SiteContact | null> | null = null;
+let reportedSidebarWecomQr: string | null = null;
+
+function fetchSidebarContact(): Promise<SiteContact | null> {
+  if (cachedSidebarContact !== undefined) return Promise.resolve(cachedSidebarContact);
+  inflightSidebarContact ??= fetch("/api/site/contact")
+    .then((res) => (res.ok ? (res.json() as Promise<SiteContact>) : null))
+    .then((data) => {
+      if (data) cachedSidebarContact = data;
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => { inflightSidebarContact = null; });
+  return inflightSidebarContact;
+}
+
+/**
+ * Compact, always-visible WeCom group QR card in the desktop wide sidebar's spare vertical space.
+ * Gated on the wide viewport media query after hydration so SSR and mobile/narrow screens never pay for
+ * an extra /api/site/contact request or fire hidden QR view events.
+ */
+function SidebarWecomCard() {
+  const locale = useLocale();
+  const t = useT();
+  const hydrated = useHydrated();
+  const feishu = ABOUT.maker?.feishu ?? null;
+  const enabled = hydrated && locale === "zh" && Boolean(feishu);
+  const [wide, setWide] = useState(false);
+  const [qrSrc, setQrSrc] = useState<string | null>(() => cachedSidebarContact?.feishuQr ?? null);
+  const [failed, setFailed] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+
+  useEffect(() => {
+    if (!enabled || typeof window.matchMedia !== "function") {
+      setWide(false);
+      return;
+    }
+    const mql = window.matchMedia(WIDE_SIDEBAR_MEDIA);
+    setWide(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => setWide(event.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, [enabled]);
+
+  useEffect(() => {
+    if (!enabled || !wide) return;
+    if (cachedSidebarContact !== undefined) {
+      setQrSrc(cachedSidebarContact?.feishuQr ?? null);
+      return;
+    }
+    let alive = true;
+    void fetchSidebarContact().then((data) => {
+      if (!alive) return;
+      setQrSrc(data?.feishuQr ?? null);
+    });
+    return () => { alive = false; };
+  }, [enabled, wide]);
+
+  const markViewed = useCallback((src: string) => {
+    if (reportedSidebarWecomQr === src) return;
+    reportedSidebarWecomQr = src;
+    reportClick("cta:qr-wecom-view");
+  }, []);
+
+  useEffect(() => {
+    if (!enabled || !wide || !qrSrc || failed) return;
+    const img = imgRef.current;
+    if (img && img.complete && img.naturalWidth > 0) markViewed(qrSrc);
+  }, [enabled, wide, qrSrc, failed, markViewed]);
+
+  if (!enabled || !wide || !feishu || !qrSrc || failed) return null;
+
+  return (
+    <div className="pt-4">
+      <figure className="card mx-1 flex flex-col items-center px-2.5 py-2.5 text-center">
+        <div className="rounded-control border border-line-soft bg-white p-1.5">
+          <img
+            ref={imgRef}
+            src={qrSrc}
+            alt={t(`${feishu.kind} ${feishu.title}二维码`, `${feishu.title} QR code`)}
+            width={104}
+            height={104}
+            onLoad={() => markViewed(qrSrc)}
+            onError={() => setFailed(true)}
+            className="block size-[104px] object-contain"
+          />
+        </div>
+        <figcaption className="mt-2 max-w-full min-w-0">
+          <div className="truncate text-ui-caption font-semibold leading-[1.3] text-ink">{feishu.title}</div>
+          <p className="mt-0.5 text-ui-caption-sm leading-[1.35] text-ink-4">{t("扫码进群看每日精选", "Scan for daily picks")}</p>
+        </figcaption>
+      </figure>
+    </div>
+  );
+}
 
 /**
  * True while the changelog has an entry newer than the one this reader last opened. A first visit (nothing read in
@@ -98,11 +200,12 @@ export function Sidebar({ changelogVersion }: { changelogVersion: string | null 
   const locale = useLocale();
   const t = useT();
   const [columnRef, columnOverscroll] = useContainedScroll<HTMLElement>();
-  const [navRef, navOverscroll] = useContainedScroll<HTMLElement>();
+  const [navRef, navOverscroll] = useContainedScroll<HTMLDivElement>();
   const footRef = useRef<HTMLDivElement>(null);
-  // The links scroll between the wordmark and the footer; in a short window the footer would leave them
-  // only a few rows, so the whole column scrolls instead. Sticky makes the column its own layer: z-30 puts it
-  // over the page's sticky day bars (z-20), so the 更多 panel it opens covers the timeline, not the other way round.
+  // The links and community card scroll between the wordmark and the footer; in a short window the footer
+  // would leave them only a few rows, so the whole column scrolls instead. Sticky makes the column its own
+  // layer: z-30 puts it over the page's sticky day bars (z-20), so the 更多 panel it opens covers the
+  // timeline, not the other way round.
   return (
     <>
       <Rail dot={dot} />
@@ -110,26 +213,32 @@ export function Sidebar({ changelogVersion }: { changelogVersion: string | null 
         <Link to="/" className="mb-4 flex h-[50px] shrink-0 items-center px-1 text-ink" aria-label={t(`${SITE.name} 首页`, `${SITE.name} home`)}>
           <Wordmark size={26} />
         </Link>
-        <nav ref={navRef} className={`scrollbar-thin -mx-1 flex-1 overflow-y-auto px-1 short:flex-none short:overflow-visible ${navOverscroll}`} aria-label={t("主导航", "Main")}>
-          {sidebar(locale).map((section) => {
-            // Only the most specific entry of a section is lit, so a detail page does not light the list above it too.
-            const lit = activeSidebarItem(section.items, pathname);
-            return (
-              <div key={section.key}>
-                {section.title ? (
-                  <div className="px-2.5 pb-1 pt-3.5 text-ui-caption-sm text-ink-4">{t(section.title)}</div>
-                ) : (
-                  <div className="mx-2.5 mb-2 mt-3.5 border-t border-line" />
-                )}
-                <div className="flex flex-col gap-1">
-                  {section.items.map((item) => (
-                    <SideLink key={item.to} item={item} dot={dot} active={item.to === lit?.to} />
-                  ))}
+        <div ref={navRef} className={`scrollbar-thin -mx-1 flex min-h-0 flex-1 flex-col overflow-y-auto px-1 short:flex-none short:overflow-visible ${navOverscroll}`}>
+          <nav aria-label={t("主导航", "Main")}>
+            {sidebar(locale).map((section) => {
+              // Only the most specific entry of a section is lit, so a detail page does not light the list above it too.
+              const lit = activeSidebarItem(section.items, pathname);
+              return (
+                <div key={section.key}>
+                  {section.title ? (
+                    <div className="px-2.5 pb-1 pt-3.5 text-ui-caption-sm text-ink-4">{t(section.title)}</div>
+                  ) : (
+                    <div className="mx-2.5 mb-2 mt-3.5 border-t border-line" />
+                  )}
+                  <div className="flex flex-col gap-1">
+                    {section.items.map((item) => (
+                      <SideLink key={item.to} item={item} dot={dot} active={item.to === lit?.to} />
+                    ))}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </nav>
+              );
+            })}
+          </nav>
+          {/* Stable wrapper stays observed by useContainedScroll as the QR card loads asynchronously. */}
+          <div className="mt-auto shrink-0">
+            <SidebarWecomCard />
+          </div>
+        </div>
         <div className="mt-2 space-y-2.5 px-1 pt-1">
           {/* GitHub keeps its mark on the left; the account and the settings sit under 更多 beside it. */}
           <div ref={footRef} className="mx-1 flex items-center gap-2">

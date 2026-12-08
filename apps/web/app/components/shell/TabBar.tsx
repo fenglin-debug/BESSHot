@@ -64,10 +64,10 @@ export function TabBar({ changelogVersion }: { changelogVersion: string | null }
                   void revalidator.revalidate();
                 }
               }}
-              className={`relative flex flex-col items-center justify-center gap-[2px] text-ui-micro-8 transition-colors ${on ? "font-semibold text-accent" : "text-ink-3 active:text-ink"}`}
+              className={`relative flex min-w-0 flex-col items-center justify-center gap-[2px] text-ui-micro-8 transition-colors ${on ? "font-semibold text-accent" : "text-ink-3 active:text-ink"}`}
             >
               <Icon size={23} />
-              <span>{t(tab.label)}</span>
+              <span className="max-w-full truncate px-1">{t(tab.label)}</span>
               {dot && tab.changelog && <span className="absolute left-[calc(50%+9px)] top-[7px] size-1.5 rounded-full bg-hot" aria-label={t("有新的更新", "New updates")} />}
             </IntentLink>
           );

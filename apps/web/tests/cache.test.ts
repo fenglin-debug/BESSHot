@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import * as cheerio from "cheerio";
-import { ADMIN } from "@aihot/site";
+import { ABOUT, ADMIN, NAV } from "@aihot/site";
 import { MODULES } from "@aihot/site/modules";
 import { SIGN_IN_HOME } from "@aihot/contracts/admin";
 import { ENGLISH } from "@aihot/contracts/english";
@@ -437,6 +437,90 @@ test("public routes turn upstream 503 into 503 instead of 500", async () => {
       assert.equal(res.headers.get("Cache-Control"), "private, no-store", pathname);
       await res.text();
     }
+  } finally {
+    await srv.stop();
+  }
+});
+
+test("public navigation honors NAV.hidden, labels 我的收藏 consistently, and renders current about copy", async () => {
+  const hidden = new Set<string>(NAV.hidden);
+  const navApi = fakeApi((url) => {
+    if (url.pathname === "/api/site/timeline") {
+      return { filters: { channel: "all", category: null, tag: null }, cards: [], nextCursor: null, dayCounts: {}, hot: null };
+    }
+    if (url.pathname === "/api/site/hot") return { computedAt: "2026-10-04T08:00:00.000Z", windowHours: 48, entries: [] };
+    if (url.pathname === "/api/site/topics") return { groups: [], topics: [] };
+    if (url.pathname === "/api/site/topics/europe") {
+      return {
+        topic: { slug: "europe", name: "欧洲市场", group: "field", groupName: "市场方向", definition: "欧洲动态", brand: null, total: 1, poolTotal: 1, recent: 1, latest: null, indexable: true },
+        modules: {}, items: [], tagTopics: {}, page: 1, pageCount: 1, pageSize: 20,
+      };
+    }
+    if (url.pathname === "/api/site/stories/demo") {
+      return {
+        publicId: "demo", title: "示范事件", status: "settled", reportCount: 1, sourceCount: 1,
+        firstReportAt: "2026-10-04T08:00:00.000Z", latestAt: "2026-10-04T08:00:00.000Z",
+        digest: null, digestUpdatedAt: null, summary: null, excerpt: null, latest: null, latestReport: null,
+        whyHot: { participants48h: 0, newParticipants6h: 0, recentReports24h: 0, observationComplete: true, rank: null },
+        developments: [], officialReports: [], timeline: [], heat: [], related: [], topics: [], mentions: [],
+      };
+    }
+    if (url.pathname === "/api/site/contact") return { wechatQr: "/qr-wechat.png", feishuQr: "/qr-wecom.png", makerAvatar: null };
+    if (url.pathname === "/api/site/stats") return null;
+  });
+  const srv = await startWebServer(navApi);
+  try {
+    const homeRes = await fetch(`${srv.origin}/`);
+    assert.equal(homeRes.status, 200, srv.logs());
+    const $home = cheerio.load(await homeRes.text());
+    const mainNavs = $home('aside nav[aria-label="主导航"]');
+    assert.equal(mainNavs.length, 2, "renders both narrow rail and wide desktop sidebar");
+    const wideNav = mainNavs.filter((_, el) => $home(el).find('a[href="/starred"]').length > 0);
+    const railNav = mainNavs.filter((_, el) => $home(el).find('a[href="/starred"]').length === 0);
+    const tabBar = $home('nav[aria-label="底部导航"]');
+
+    assert.equal(wideNav.find('a[href="/starred"]').text().trim(), "我的收藏");
+    assert.equal(wideNav.find('a[href="/hot"]').length, hidden.has("/hot") ? 0 : 1);
+    assert.equal(wideNav.find('a[href="/topics"]').length, hidden.has("/topics") ? 0 : 1);
+    assert.equal(railNav.find('a[href="/hot"]').length, hidden.has("/hot") ? 0 : 1);
+    assert.equal(tabBar.find('a[href="/hot"]').length, hidden.has("/hot") ? 0 : 1);
+    assert.ok(tabBar.find('a[href="/"]').length === 1 && tabBar.find('a[href="/daily"]').length === 1 && tabBar.find('a[href="/more"]').length === 1);
+
+    const moreRes = await fetch(`${srv.origin}/more`);
+    assert.equal(moreRes.status, 200);
+    const $more = cheerio.load(await moreRes.text());
+    assert.equal($more('main a[href="/starred"]').text().trim(), "我的收藏");
+    assert.equal($more('main a[href="/topics"]').length, hidden.has("/topics") ? 0 : 1);
+
+    const starredRes = await fetch(`${srv.origin}/starred`);
+    assert.equal(starredRes.status, 200);
+    const $starred = cheerio.load(await starredRes.text());
+    assert.equal($starred("h1").text().trim(), "我的收藏");
+    assert.match($starred("title").text(), /我的收藏/);
+
+    // Hidden routes remain directly reachable and route their back links to / when hidden.
+    for (const pathname of ["/hot", "/topics", "/topics/europe", "/story/demo"]) {
+      const res = await fetch(`${srv.origin}${pathname}`);
+      assert.equal(res.status, 200, pathname);
+      const $page = cheerio.load(await res.text());
+      if (pathname === "/topics/europe" && hidden.has("/topics")) {
+        assert.equal($page('main a[href="/topics"]').length, 0, "topic detail back link leaves hidden /topics");
+      }
+      if (pathname === "/story/demo" && hidden.has("/hot")) {
+        assert.equal($page('main a[href="/hot"]').length, 0, "story detail back link leaves hidden /hot");
+      }
+    }
+
+    const aboutRes = await fetch(`${srv.origin}/about`);
+    assert.equal(aboutRes.status, 200);
+    const $about = cheerio.load(await aboutRes.text());
+    const aboutText = $about("main").text();
+    assert.ok(aboutText.includes(ABOUT.steps.collect));
+    assert.ok(aboutText.includes(ABOUT.steps.store));
+    assert.ok(aboutText.includes(ABOUT.steps.select));
+    assert.ok(aboutText.includes(ABOUT.steps.publish));
+    assert.doesNotMatch(aboutText, /热点榜就是从这里算出来的/);
+    assert.ok($about('main a[href="/agent"]').length >= 1, "about page links to /agent");
   } finally {
     await srv.stop();
   }

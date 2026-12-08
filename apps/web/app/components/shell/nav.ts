@@ -33,7 +33,7 @@ const SECTIONS: Section[] = [
       { to: "/hot", label: L("热点榜", "Trending"), icon: IconFlame },
       { to: "/daily", label: L(withSubject("日报"), `${SITE.subject} Daily`), icon: IconDoc, covers: ["/weekly", "/monthly"] },
       { to: "/topics", label: L("主题", "Topics"), icon: IconGrid },
-      { to: "/starred", label: L("收藏", "Saved"), icon: IconBookmark },
+      { to: "/starred", label: L("我的收藏", "Saved"), icon: IconBookmark },
     ],
   },
   {
@@ -115,7 +115,7 @@ export function activeSidebarItem(items: readonly NavItem[], pathname: string): 
 
 /**
  * The phone tab bar: 全部 lives beside 精选 as a switch, 热点 and 日报 are tabs, and "我的" at /more holds
- * 收藏, 外观, the tools and the site's own pages. Which tab a page sits under is declared by the page
+ * 我的收藏, 外观, the tools and the site's own pages. Which tab a page sits under is declared by the page
  * itself (components/shell/screens.ts).
  */
 export type TabKey =
