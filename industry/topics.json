@@ -106,7 +106,8 @@
       "name": "欧洲市场",
       "group": "field",
       "tags": [
-        "容量市场"
+        "欧洲",
+        "英国"
       ],
       "definition": "欧盟法规、成员国拍卖、英国容量市场与并网改革。"
     },
@@ -115,7 +116,7 @@
       "name": "美国市场",
       "group": "field",
       "tags": [
-        "并网"
+        "美国"
       ],
       "definition": "ITC/FEOC、ISO 并网队列、州采购与数据中心共址。"
     },
@@ -124,7 +125,7 @@
       "name": "中东市场",
       "group": "field",
       "tags": [
-        "独立储能"
+        "中东"
       ],
       "definition": "沙特 SPPC、阿联酋 EWEC/DEWA、阿曼单一买方招标。"
     },
@@ -133,7 +134,7 @@
       "name": "澳大利亚市场",
       "group": "field",
       "tags": [
-        "光储"
+        "澳大利亚"
       ],
       "definition": "CIS、州级 LTESA/FERM、AEMO 并网与项目落地。"
     },

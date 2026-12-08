@@ -81,7 +81,9 @@ export function topicLinks(slugs: string[]): TopicLink[] {
 const topicTokens = (s: string) => s.toLowerCase().split(/[\s/]+/).filter(Boolean);
 
 function tagMatchesTopic(tag: string, topic: Topic): boolean {
-  if (tag.toLowerCase() === topic.name.toLowerCase()) return true;
+  const lowerTag = tag.toLowerCase();
+  const lowerName = topic.name.toLowerCase();
+  if (lowerTag === lowerName || `${lowerTag}市场` === lowerName) return true;
   const nameTokens = new Set(topicTokens(topic.name));
   return topicTokens(tag).some((token) => nameTokens.has(token));
 }

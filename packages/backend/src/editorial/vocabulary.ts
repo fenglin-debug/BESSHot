@@ -1,14 +1,16 @@
 // Tag normalization and company identity over the industry pack's vocabulary (industry/taxonomy.ts),
 // which the topics (industry/topics.json) are built on.
-import { CATEGORIES, CATEGORY_TAGS, ENTITIES, ENTITY_TAGS, RELEASE, TAG_SYNONYMS, TOPIC_TAGS } from "@aihot/industry/taxonomy";
+import { CATEGORIES, CATEGORY_TAGS, ENTITIES, ENTITY_TAGS, REGION_TAGS, RELEASE, TAG_SYNONYMS, TOPIC_TAGS } from "@aihot/industry/taxonomy";
 
-export { CATEGORY_TAGS, ENTITIES, ENTITY_TAGS, ITEM_TYPES, TOPIC_TAGS } from "@aihot/industry/taxonomy";
+export { CATEGORY_TAGS, ENTITIES, ENTITY_TAGS, ITEM_TYPES, REGION_TAGS, TOPIC_TAGS } from "@aihot/industry/taxonomy";
 
-const ALLOWED_TAGS = new Set<string>([...CATEGORY_TAGS, ...TOPIC_TAGS, ...ENTITY_TAGS]);
+const REGION_TAG_SET = new Set<string>(REGION_TAGS);
+const ALLOWED_TAGS = new Set<string>([...CATEGORY_TAGS, ...TOPIC_TAGS, ...REGION_TAGS, ...ENTITY_TAGS]);
 
 /**
  * Known tags only, synonyms mapped, duplicates dropped, at most six; the category tag goes first, and a
- * list without one gets the pack's last category tag (其他).
+ * list without one gets the pack's last category tag (其他). When trimming past six tags, region tags are
+ * preserved ahead of excess non-region tags so regional topic membership is not silently dropped.
  */
 export function normalizeTags(v: unknown): string[] {
   const raw = Array.isArray(v) ? v : typeof v === "string" ? v.split(/[,，]/g) : [];
@@ -21,7 +23,12 @@ export function normalizeTags(v: unknown): string[] {
   const isCategory = (t: string) => (CATEGORY_TAGS as readonly string[]).includes(t);
   const categoryIndex = tags.findIndex(isCategory);
   const category = categoryIndex >= 0 ? tags[categoryIndex]! : CATEGORY_TAGS[CATEGORY_TAGS.length - 1]!;
-  return [category, ...tags.filter((t) => t !== category)].slice(0, 6);
+  const rest = tags.filter((t) => t !== category);
+  if (rest.length <= 5) return [category, ...rest];
+  const regions = rest.filter((t) => REGION_TAG_SET.has(t)).slice(0, 3);
+  const nonRegions = rest.filter((t) => !REGION_TAG_SET.has(t)).slice(0, 5 - regions.length);
+  const kept = new Set([...regions, ...nonRegions]);
+  return [category, ...rest.filter((t) => kept.has(t))];
 }
 
 /** The category boundaries the structure step reads, one line per category. */

@@ -21,7 +21,7 @@ import { xIdAt, xIdTimestampMs } from "@aihot/backend/sources/x";
 import { fetchDetail, fetchWebList, fromHtml, fromMarkdown } from "@aihot/backend/sources/web-list";
 import { fetchRss } from "@aihot/backend/sources/rss";
 import { fetchJsonList } from "@aihot/backend/sources/json-list";
-import { noiseFiltered } from "@aihot/backend/sources/filters";
+import { admitListing, noiseFiltered } from "@aihot/backend/sources/filters";
 
 const source = (config: Record<string, unknown>) => ({ id: "test-list", config }) as never;
 
@@ -137,6 +137,18 @@ const pages: Record<string, () => string> = {
   "/null-envelope.json": () => JSON.stringify({ code: 1, msg: "token 已过期", data: null }),
   // An items path that points at an object, not an array.
   "/object-items.json": () => JSON.stringify({ total: 2, rows: [{ title: "A" }], items: { a: 1, b: 2 } }),
+  // WordPress-style PV Tech RSS feed with mixed-case categories in CDATA.
+  "/pv-tech.xml": () =>
+    `<?xml version="1.0"?><rss version="2.0"><channel><title>PV Tech</title>` +
+    `<item><title>200 MWh BESS reaches financial close</title><link>https://www.pv-tech.org/bess-close/</link>` +
+    `<category><![CDATA[Energy Storage]]></category><category><![CDATA[News]]></category></item>` +
+    `<item><title>Standalone BESS order signed</title><link>https://www.pv-tech.org/bess-order/</link>` +
+    `<category><![CDATA[ BESS ]]></category></item>` +
+    `<item><title>Module manufacturing update</title><link>https://www.pv-tech.org/module-update/</link>` +
+    `<category><![CDATA[Solar]]></category><category><![CDATA[Modules]]></category></item>` +
+    `<item><title>Sponsored storage feature</title><link>https://www.pv-tech.org/sponsored-storage/</link>` +
+    `<category><![CDATA[Energy Storage]]></category><category><![CDATA[SPONSORED]]></category></item>` +
+    `</channel></rss>`,
 };
 function article(title: string, text: string) {
   return `<html><head><title>${title}</title><meta property="article:published_time" content="2026-09-23T12:00:00Z"></head><body><article><h1>${title}</h1><p>${text}</p></article></body></html>`;
@@ -477,6 +489,32 @@ test("noise words match whatever their case", () => {
   assert.equal(noiseFiltered(c("Manus：正组建团队开发面向国内市场的产品", "与笔记本厂商合作的 Agent 产品"), source), false);
   assert.equal(noiseFiltered(c("新款笔记本开售", "首发价 4999 元"), source), true);
   assert.equal(noiseFiltered(c("iPhone 18 开售", ""), source), true);
+});
+
+test("category allow and deny rules match case-insensitively with trimmed labels", async () => {
+  const pvTech = {
+    id: "rss-pv-tech",
+    participation_mode: "editorial",
+    config: {
+      feedUrl: `${site}/pv-tech.xml`,
+      allowCategories: ["bess", "solar-plus-storage", "energy storage", "battery storage", "storage"],
+      denyCategories: ["sponsored"],
+    },
+  } as never;
+  const candidate = (categories: string[]) => ({ url: "https://www.pv-tech.org/a", title: "Storage news", categories }) as never;
+  assert.equal(noiseFiltered(candidate(["Energy Storage"]), pvTech), false);
+  assert.equal(noiseFiltered(candidate(["  BESS  "]), pvTech), false);
+  assert.equal(noiseFiltered(candidate(["Battery Storage", "News"]), pvTech), false);
+  assert.equal(noiseFiltered(candidate(["Solar", "Modules"]), pvTech), true);
+  assert.equal(noiseFiltered(candidate([]), pvTech), true);
+  assert.equal(noiseFiltered(candidate(["Energy Storage", "SPONSORED"]), pvTech), true);
+
+  const read = await fetchRss(pvTech, { force: true });
+  const admitted = admitListing(read.candidates, pvTech);
+  assert.deepEqual(
+    admitted.map((item) => item.title),
+    ["200 MWh BESS reaches financial close", "Standalone BESS order signed"],
+  );
 });
 
 test("a time without a zone is read in the source's offset, in JSON lists and in detail page metadata", async () => {

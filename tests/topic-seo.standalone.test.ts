@@ -3,7 +3,8 @@
 // the page does not show, and a list it shows keeps its order and links to event pages only.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { tagTopics } from "@aihot/backend/publication/topics";
+import { normalizeTags } from "@aihot/backend/editorial/vocabulary";
+import { findTopic, tagTopics } from "@aihot/backend/publication/topics";
 import { siteUrl, topicLd } from "../apps/web/app/lib/seo.ts";
 
 const topic = {
@@ -47,5 +48,37 @@ test("generic tags keep site-wide filter links while matching topic tags link di
       CATL: "catl",
       "政策监管": "policy",
     },
+  );
+  assert.deepEqual(
+    tagTopics(["欧洲", "英国", "美国", "中东", "澳大利亚", "中国", "东南亚", "拉美"]),
+    {
+      "欧洲": "europe",
+      "美国": "usa",
+      "中东": "middle-east",
+      "澳大利亚": "australia",
+    },
+  );
+});
+
+test("regional topics bind to real regional tags and stay distinct from technical tags", () => {
+  assert.deepEqual(findTopic("europe")?.tags, ["欧洲", "英国"]);
+  assert.deepEqual(findTopic("usa")?.tags, ["美国"]);
+  assert.deepEqual(findTopic("middle-east")?.tags, ["中东"]);
+  assert.deepEqual(findTopic("australia")?.tags, ["澳大利亚"]);
+  assert.deepEqual(findTopic("interconnection")?.tags, ["并网"]);
+});
+
+test("normalizeTags accepts regional tags, normalizes aliases without conflating UK/EU or Canada/US, and preserves regions under the six-tag cap", () => {
+  assert.deepEqual(normalizeTags(["政策监管", "UK", "并网"]), ["政策监管", "英国", "并网"]);
+  assert.deepEqual(normalizeTags(["政策监管", "德国", "EU"]), ["政策监管", "欧洲"]);
+  assert.deepEqual(normalizeTags(["项目进展", "Texas", "并网"]), ["项目进展", "美国", "并网"]);
+  assert.deepEqual(normalizeTags(["招标采购", "沙特", "UAE"]), ["招标采购", "中东"]);
+  assert.deepEqual(normalizeTags(["项目进展", "澳洲", "光储"]), ["项目进展", "澳大利亚", "光储"]);
+  // North America / Canada / Global are not guessed into US or another region.
+  assert.deepEqual(normalizeTags(["政策监管", "北美", "Canada", "全球"]), ["政策监管"]);
+  // Cross-border tags survive alongside the category tag even when > 6 tags are supplied.
+  assert.deepEqual(
+    normalizeTags(["项目进展", "并网", "光储", "独立储能", "系统集成", "电芯", "英国", "欧洲"]),
+    ["项目进展", "并网", "光储", "独立储能", "英国", "欧洲"],
   );
 });

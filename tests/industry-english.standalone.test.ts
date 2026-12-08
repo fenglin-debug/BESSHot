@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { CATEGORIES, CATEGORY_TAGS, TAG_DISPLAY, TOPIC_TAGS } from "@aihot/industry/taxonomy";
+import { CATEGORIES, CATEGORY_TAGS, REGION_TAGS, TAG_DISPLAY, TOPIC_TAGS } from "@aihot/industry/taxonomy";
 import { CATEGORY_EN, TAG_EN, TOPIC_EN, TOPIC_GROUP_EN } from "@aihot/industry/english";
 
 const pack = JSON.parse(readFileSync(new URL("../industry/topics.json", import.meta.url), "utf8")) as {
@@ -11,7 +11,7 @@ const pack = JSON.parse(readFileSync(new URL("../industry/topics.json", import.m
 };
 
 test("every word of the industry pack a reader sees has its English", () => {
-  const shown = [...CATEGORY_TAGS, ...TOPIC_TAGS].flatMap((t) => {
+  const shown = [...CATEGORY_TAGS, ...TOPIC_TAGS, ...REGION_TAGS].flatMap((t) => {
     const display = (TAG_DISPLAY as Record<string, string | null>)[t];
     return display === null ? [] : [t, ...(display ? [display] : [])];
   });

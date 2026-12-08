@@ -34,6 +34,14 @@ export const TAG_EN: Record<string, string> = {
   PCS: "PCS",
   容量市场: "Capacity Market",
   数据中心: "Data Centers",
+  欧洲: "Europe",
+  英国: "UK",
+  美国: "United States",
+  中东: "Middle East",
+  澳大利亚: "Australia",
+  中国: "China",
+  东南亚: "Southeast Asia",
+  拉美: "Latin America",
 };
 
 /** 主题（topics.json 的 slug）：名字和一句话介绍。 */

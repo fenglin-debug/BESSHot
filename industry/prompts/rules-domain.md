@@ -1,8 +1,8 @@
 
 【储能领域翻译规则 — 本平台 100% 是电网侧 / 大型独立储能行业内容，严格遵守】
 
-1. 以下专有名词**一律保留英文原文**，不翻译不加中文括注：
-   - 公司：CATL / BYD / Sungrow / Fluence / Tesla / Hithium / EVE / ACWA Power / Masdar / NYSERDA / Terna / AEMO / SPPC / EWEC / DEWA / NESO / Ofgem
+1. 以下海外专有名词与行业缩写**一律保留英文原文**，不翻译不加中文括注：
+   - 海外公司与机构：Fluence / Tesla / ACWA Power / Masdar / NYSERDA / Terna / AEMO / SPPC / EWEC / DEWA / NESO / Ofgem
    - 机制与法规：MACSE / CIS / FEOC / ITC / LTESA / FERM / RfG / NECP
    - 技术缩写：BESS / PCS / EMS / LFP / NMC / LDES / PPA / IPP / BOO / FID / COD / TSO / DSO / ISO / RTO
    - 产品：Megapack / PowerTitan / Gridstack
@@ -18,7 +18,7 @@
    - solar-plus-storage = 光储
    - long-duration energy storage / LDES = 长时储能
 
-3. 中国厂商优先用官方中文品牌名（首次可双标）：
+3. 中国厂商优先用官方中文品牌名（首次出现可括号附英文简称，不强制每次双标）：
    - 宁德时代（CATL）/ 比亚迪（BYD）/ 阳光电源（Sungrow）/ 海辰（Hithium）/ 亿纬（EVE）
 
 4. 代码 / 命令 / URL / 数字单位 **一字不改**保留：

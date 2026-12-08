@@ -12,11 +12,13 @@ export function admitListing<C extends Candidate>(candidates: C[], source: Sourc
   return candidates.filter((c) => allowed(c.url, source)).map((c) => rewriteUrl(c, source)).filter((c) => !noiseFiltered(c, source));
 }
 
+const normalizeCategory = (value: string) => value.trim().toLowerCase();
+
 export function noiseFiltered(c: Candidate, source: SourceRow): boolean {
   const f = source.config.ingestNoiseFilter;
-  const cats: string[] = c.categories ?? [];
-  if (source.config.denyCategories?.some((d: string) => cats.includes(d))) return true;
-  if (source.config.allowCategories?.length && !source.config.allowCategories.some((a: string) => cats.includes(a))) return true;
+  const cats = new Set((c.categories ?? []).map(normalizeCategory).filter(Boolean));
+  if (source.config.denyCategories?.some((d: string) => cats.has(normalizeCategory(d)))) return true;
+  if (source.config.allowCategories?.length && !source.config.allowCategories.some((a: string) => cats.has(normalizeCategory(a)))) return true;
   if (!f) return false;
   // Case-insensitive: the exemption "agent" keeps "Agent" (words in the lists are lower case).
   const has = (text: string, words: string[] | undefined) => (words ?? []).some((k) => text.includes(k.toLowerCase()));
