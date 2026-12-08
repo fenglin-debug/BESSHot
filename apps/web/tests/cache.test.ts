@@ -1,7 +1,9 @@
 // Run after `npm run build -w @aihot/web`. Real production server/router, synthetic HTTP API only.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import * as cheerio from "cheerio";
 import { ADMIN } from "@aihot/site";
+import { MODULES } from "@aihot/site/modules";
 import { SIGN_IN_HOME } from "@aihot/contracts/admin";
 import { ENGLISH } from "@aihot/contracts/english";
 import { isPrivatePage } from "@aihot/contracts/http-policy";
@@ -308,6 +310,88 @@ test("a signed-in admin is sent past the sign-in page", { skip: !ADMIN && "this 
     await anonymous.text();
   } finally {
     await signedIn.stop();
+  }
+});
+
+test("admin navigation lists module admin pages and links back to /admin", { skip: !ADMIN && "this site has no admin pages" }, async () => {
+  const moduleAdminPages = MODULES.flatMap((m) =>
+    (m.pages ?? []).flatMap((p) => ("layout" in p || !p.admin || p.path.includes(":") ? [] : [{ to: `/admin/${p.path}`, label: p.nav ?? p.path }])),
+  );
+  const authed = (cookie: string | undefined) => cookie?.includes("aihot_admin=fixture") ?? false;
+  const adminApi = fakeApi((url, res, req) => {
+    if (!url.pathname.startsWith("/api/admin/")) return;
+    if (!authed(req.headers.cookie)) {
+      res.statusCode = 401;
+      return { code: "unauthorized" };
+    }
+    if (url.pathname === "/api/admin/me") return { name: "Fixture admin", csrf: "fixture", dev: false };
+    if (url.pathname === "/api/admin/page-access") return { name: "Fixture admin" };
+    if (url.pathname === "/api/admin/nav-counts") return {};
+    if (url.pathname === "/api/admin/pageviews") return { day: "2026-10-04", today: 0, total: 0 };
+    if (url.pathname === "/api/admin/audit") return { rows: [], page: 1 };
+    if (url.pathname === "/api/admin/growth/summary") {
+      return {
+        window: { days: 7, startDay: "2026-09-28", endDay: "2026-10-04", lastUpdatedAt: null },
+        visits: { total: 0, firstVisit: 0, returning28d: 0, returningRate: 0 },
+        funnel: { totalActions: 0, modalOpen: 0, qrWecomView: 0, qrWechatView: 0, qrTotalView: 0, copyBrief: 0, posterOpen: 0, itemCopy: 0, outboundOriginal: 0, trackerActions: 0, byAction: [] },
+        machine: { total: 0, rss: 0, mcp: 0, agentMd: 0, v1Api: 0, bySurface: [] },
+        channels: [], contentGroups: [], daily: [], rawRows: [],
+      };
+    }
+    if (url.pathname === "/api/admin/tracker/projects") {
+      return {
+        projects: [], total: 0,
+        summary: {
+          totalProjects: 0, confirmedCount: 0, plannedOrPendingCount: 0,
+          totalPowerMw: 0, confirmedPowerMw: 0, powerDisclosedCount: 0,
+          totalEnergyMwh: 0, confirmedEnergyMwh: 0, energyDisclosedCount: 0,
+          countriesCount: 0, latestVerifiedAt: null,
+        },
+      };
+    }
+  });
+  const srv = await startWebServer(adminApi);
+  const headers = { cookie: "aihot_admin=fixture" };
+  try {
+    const audit = await fetch(`${srv.origin}/admin/audit`, { headers });
+    assert.equal(audit.status, 200, srv.logs());
+    const $main = cheerio.load(await audit.text());
+    const desktopNav = $main("aside nav");
+    const mobileNav = $main("nav").filter((_, el) => $main(el).closest("aside").length === 0);
+    assert.equal(desktopNav.find('a[href="/admin/sources"]').length, 1);
+    assert.equal(mobileNav.find('a[href="/admin/sources"]').length, 1);
+    for (const entry of moduleAdminPages) {
+      assert.equal(desktopNav.find(`a[href="${entry.to}"]`).text().trim(), entry.label, `desktop sidebar links to ${entry.to}`);
+      assert.equal(mobileNav.find(`a[href="${entry.to}"]`).text().trim(), entry.label, `mobile nav links to ${entry.to}`);
+    }
+    assert.equal($main("aside").text().includes("模块"), moduleAdminPages.length > 0);
+
+    const adminRoot = await fetch(`${srv.origin}/admin`, { headers, redirect: "manual" });
+    assert.equal(adminRoot.status, 302);
+    assert.equal(adminRoot.headers.get("location"), "/admin/sources");
+    await adminRoot.text();
+
+    const mockedModuleRoutes = new Set(["/admin/tracker", "/admin/growth"]);
+    for (const entry of moduleAdminPages.filter((p) => mockedModuleRoutes.has(p.to))) {
+      const page = await fetch(`${srv.origin}${entry.to}`, { headers });
+      assert.equal(page.status, 200, `${entry.to}: ${srv.logs()}`);
+      const $mod = cheerio.load(await page.text());
+      const modAside = $mod("aside");
+      const modMobile = $mod("body").clone();
+      modMobile.find("aside, main").remove();
+      assert.equal(modAside.find('a[href="/admin"]').text().trim(), "返回主后台", `${entry.to} desktop sidebar links back to /admin`);
+      assert.equal(modAside.find('a[href="/"]').length, 1, `${entry.to} desktop sidebar keeps home link`);
+      assert.equal(modMobile.find('a[href="/admin"]').text().trim(), "返回主后台", `${entry.to} mobile bar links back to /admin`);
+      assert.equal(modMobile.find('a[href="/"]').length, 1, `${entry.to} mobile bar keeps home link`);
+      for (const sibling of moduleAdminPages) {
+        assert.equal(modAside.find(`nav a[href="${sibling.to}"]`).text().trim(), sibling.label);
+        if (moduleAdminPages.length > 1) {
+          assert.equal(modMobile.find(`nav a[href="${sibling.to}"]`).text().trim(), sibling.label);
+        }
+      }
+    }
+  } finally {
+    await srv.stop();
   }
 });
 

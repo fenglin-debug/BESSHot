@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { ADMIN, SITE } from "@aihot/site";
+import { MODULES } from "@aihot/site/modules";
 import { Await, data, Outlet, useLocation, useNavigation, type ShouldRevalidateFunction } from "react-router";
 import type { Route } from "./+types/layout";
 import { RingMark } from "@aihot/site/brand/Logo.tsx";
@@ -37,6 +38,11 @@ export const meta: Route.MetaFunction = () => [{ title: `${SITE.name} 后台` },
 
 export const headers: Route.HeadersFunction = () => ({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "X-Accel-Buffering": "no" });
 
+/** Every module admin page without parameters in its address, in the order the site lists its modules. */
+const moduleNav: AdminNavEntry[] = MODULES.flatMap((m) =>
+  (m.pages ?? []).flatMap((p) => ("layout" in p || !p.admin || p.path.includes(":") ? [] : [{ to: `/admin/${p.path}`, label: p.nav ?? p.path }])),
+);
+
 const nav = (): Array<{ group: string; items: AdminNavEntry[] }> => [
   {
     group: "内容",
@@ -56,6 +62,7 @@ const nav = (): Array<{ group: string; items: AdminNavEntry[] }> => [
       { to: "/admin/audit", label: "审计记录" },
     ],
   },
+  ...(moduleNav.length ? [{ group: "模块", items: moduleNav }] : []),
 ];
 
 type Counts = Pick<Route.ComponentProps["loaderData"], "counts" | "countsKey">;

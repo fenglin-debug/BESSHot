@@ -2,7 +2,7 @@
 // their nav names, instead of the site's. Only the admins a site module names get past its loader; everyone else
 // gets the site's 404. The engine's own admin pages keep their layout (layout.tsx).
 import { data, Outlet, useNavigation } from "react-router";
-import { SITE } from "@aihot/site";
+import { ADMIN, SITE } from "@aihot/site";
 import { RingMark } from "@aihot/site/brand/Logo.tsx";
 import { MODULES } from "@aihot/site/modules";
 import { NavigationProgress } from "../../components/shell/Chrome";
@@ -24,9 +24,9 @@ export const meta = () => [{ title: `${SITE.name} 后台` }, { name: "robots", c
 export default function ModuleAdminLayout({ loaderData }: { loaderData: { name: string } }) {
   const navigation = useNavigation();
   const brand = (
-    <span className="flex items-center gap-2">
-      <RingMark className="size-6 text-accent" />
-      <span className="text-ui-body font-semibold tracking-tight text-ink">{`${SITE.name} 后台`}</span>
+    <span className="flex min-w-0 items-center gap-2">
+      <RingMark className="size-6 shrink-0 text-accent" />
+      <span className="truncate text-ui-body font-semibold tracking-tight text-ink">{`${SITE.name} 后台`}</span>
     </span>
   );
   const back = `回到 ${SITE.name}`;
@@ -45,14 +45,20 @@ export default function ModuleAdminLayout({ loaderData }: { loaderData: { name: 
         </nav>
         <div className="mt-3 border-t border-line px-2 pt-3 text-ui-caption-lg">
           <div className="truncate text-ink-3">{loaderData.name}</div>
-          <Link to="/" className="mt-1.5 inline-block text-ink-4 transition-colors hover:text-ink-2">{back}</Link>
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+            {ADMIN && <Link to="/admin" className="text-ink-3 transition-colors hover:text-ink">返回主后台</Link>}
+            <Link to="/" className="text-ink-4 transition-colors hover:text-ink-2">{back}</Link>
+          </div>
         </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="sticky top-0 z-40 border-b border-line bg-bg/85 backdrop-blur lg:hidden">
           <div className="flex items-center gap-2 pl-4 pr-2">
             {brand}
-            <Link to="/" className="ml-auto inline-flex min-h-11 items-center px-2 text-ui-label text-ink-3">{back}</Link>
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+              {ADMIN && <Link to="/admin" className="inline-flex min-h-11 items-center whitespace-nowrap px-2 text-ui-label text-ink-3 transition-colors hover:text-ink">返回主后台</Link>}
+              <Link to="/" className="inline-flex min-h-11 items-center whitespace-nowrap px-2 text-ui-label text-ink-3 transition-colors hover:text-ink">{back}</Link>
+            </div>
           </div>
           {NAV.length > 1 && (
             <nav className="scrollbar-none flex gap-1 overflow-x-auto px-3 pb-2">
