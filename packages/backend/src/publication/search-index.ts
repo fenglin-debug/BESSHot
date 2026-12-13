@@ -1,10 +1,12 @@
+import { poolCoverageKey } from "./coverage-key.ts";
 // In-memory bit-sliced UTF-8 byte-gram search index synchronized against PostgreSQL snapshots and
 // indexed watermarks. Preserves all 10 public search contracts: 1- and 2-character CJK/Latin substrings,
 // Han-Latin splitting, asymmetrical body rules between /all (time vs relevance) and /api/v1/items,
 // whole-company alias expansion, English copy lookup with instant withdrawal invalidation, virtual `now`
 // clocks, and immediate visibility of direct SQL edits in test suites.
+import type { PendingQuery, Row } from "postgres";
 import { ENGLISH } from "@aihot/contracts/english";
-import { CATEGORY_KEYS, PUBLIC_API_CATEGORY_KEYS, regionFilterTags, toPublicApiCategory, type PublicApiCategoryKey } from "@aihot/contracts/taxonomy";
+import { CATEGORY_KEYS, PUBLIC_API_CATEGORY_KEYS,  toPublicApiCategory, type PublicApiCategoryKey } from "@aihot/contracts/taxonomy";
 import type { TimelineFilters } from "@aihot/contracts/site";
 import { sql, type Db } from "../db.ts";
 
@@ -190,6 +192,7 @@ function hasWordBoundedSubstring(haystack: Buffer, term: TermCheck): boolean {
 }
 
 interface PubMeta {
+  region: string | null;
   slot: number;
   id: string;
   sourceId: string;
@@ -264,6 +267,7 @@ let corpus: Corpus | null = null;
 let syncing: Promise<Corpus> | null = null;
 
 interface PubRow {
+  region: string | null;
   article_id: string;
   source_id: string;
   visibility: string;
@@ -318,7 +322,6 @@ function removeMapSlot(map: Map<string, Set<number>>, key: string, slot: number)
 }
 
 function indexPubSlot(c: Corpus, pub: PubMeta) {
-  c.docIndex.clearSlot(pub.slot);
   c.docIndex.addBuffer(pub.slot, pub.searchTextBuf);
   c.docIndex.addBuffer(pub.slot, pub.titleLowerBuf);
   const pool = c.pool.get(pub.id);
@@ -354,6 +357,7 @@ function toPubMeta(slot: number, r: PubRow, existingPool?: PoolEntry): PubMeta {
     slot,
     id: r.article_id,
     sourceId: r.source_id,
+    region: r.region,
     visibility: r.visibility,
     eligible: r.eligible,
     selected: r.selected,
@@ -415,7 +419,7 @@ async function refreshAllowedOriginals(db: Db, c: Corpus) {
 async function loadAllPubsAndPool(db: Db, c: Corpus) {
   const [pubRows, poolRows] = await Promise.all([
     db<PubRow[]>`
-      SELECT article_id, source_id, visibility, eligible, selected, seat, channel, category, tags, score,
+      SELECT article_id, source_id, visibility, eligible, selected, seat, channel, category, region, tags, score,
              timeline_at, sort_at, coalesce(published_at, discovered_at) AS pub_or_disc, visible_after,
              title, summary, search_text, updated_at,
              hashtextextended(article_id || ':' || xmin::text || ':' || ctid::text, 0)::text AS row_sig
@@ -557,7 +561,7 @@ async function applyPubAndPoolIds(tx: Db, c: Corpus, ids: string[]) {
   if (ids.length === 0) return;
   const [deltaPubs, deltaPools] = await Promise.all([
     tx<PubRow[]>`
-      SELECT article_id, source_id, visibility, eligible, selected, seat, channel, category, tags, score,
+      SELECT article_id, source_id, visibility, eligible, selected, seat, channel, category, region, tags, score,
              timeline_at, sort_at, coalesce(published_at, discovered_at) AS pub_or_disc, visible_after,
              title, summary, search_text, updated_at,
              hashtextextended(article_id || ':' || xmin::text || ':' || ctid::text, 0)::text AS row_sig
@@ -596,6 +600,7 @@ async function applyPubAndPoolIds(tx: Db, c: Corpus, ids: string[]) {
       if (prevPub) {
         c.pubXor ^= prevPub.rowSig;
         unregisterPubLinks(c, prevPub);
+        c.docIndex.clearSlot(slot);
       }
       const nextPub = toPubMeta(slot, nextPubRow, c.pool.get(id));
       c.pubs.set(id, nextPub);
@@ -994,7 +999,7 @@ function matchesTimelineFilters(c: Corpus, pub: PubMeta, f: TimelineFilters): bo
   }
   if (f.category && pub.category !== f.category) return false;
   if (f.tag && !pub.tags.includes(f.tag)) return false;
-  if (f.region && !regionFilterTags(f.region).some((tag) => pub.tags.includes(tag))) return false;
+  if (f.region && pub.region !== f.region) return false;
   return true;
 }
 
@@ -1018,23 +1023,34 @@ export async function searchPoolIds(
     entityTag: string | null;
     tab: "time" | "relevance";
     filters: TimelineFilters;
+    facetSql?: PendingQuery<Row[]>;
     now: Date;
     offset: number;
     limit: number;
     cap: number;
   },
-): Promise<{ ids: string[]; total: number }> {
+): Promise<{ ids: string[]; groups: string[][]; total: number }> {
   const c = await syncCorpus(db);
   const compiled = compileTerms(c, opts.terms);
   const nowMs = opts.now.getTime();
-  const candidates = candidatePubs(c, compiled, opts.entityTag);
+  let candidates = candidatePubs(c, compiled, opts.entityTag);
+  const keys = new Map<string, string>();
+  if (candidates.length) {
+    const ids = candidates.map(pub => pub.id);
+    const matches = await db<{ article_id: string; group_key: string }[]>`
+      SELECT p.article_id, ${poolCoverageKey()} AS group_key FROM publications p
+      WHERE p.article_id = ANY(${ids}::text[]) ${opts.facetSql ?? sql``}`;
+    for (const row of matches) keys.set(row.article_id, row.group_key);
+    candidates = candidates.filter(pub => keys.has(pub.id));
+  }
+  const keyOf = (id: string) => keys.get(id) ?? "a:" + id;
 
   if (opts.tab === "time") {
     candidates.sort((a, b) =>
       b.timelineAtMs !== a.timelineAtMs ? b.timelineAtMs - a.timelineAtMs : (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
 
-    const ids: string[] = [];
-    let total = 0;
+    const pageGroups = new Map<string, string[]>();
+    const countGroups = new Set<string>();
     const needEnd = opts.offset + opts.limit;
     for (let i = 0; i < candidates.length; i++) {
       const pub = candidates[i]!;
@@ -1073,11 +1089,16 @@ export async function searchPoolIds(
         }
       }
 
-      if (pageHit && ids.length < needEnd) ids.push(pub.id);
-      if (countHit && total < opts.cap) total += 1;
-      if (ids.length >= needEnd && total >= opts.cap) break;
+      const key = keyOf(pub.id);
+      if (pageHit) {
+        const group = pageGroups.get(key);
+        if (group) group.push(pub.id);
+        else if (pageGroups.size < needEnd) pageGroups.set(key, [pub.id]);
+      }
+      if (countHit && countGroups.size < opts.cap) countGroups.add(key);
     }
-    return { ids: ids.slice(opts.offset, opts.offset + opts.limit), total };
+    const groups = [...pageGroups.values()].slice(opts.offset, opts.offset + opts.limit);
+    return { ids: groups.flat(), groups, total: countGroups.size };
   }
 
   interface Scored {
@@ -1136,10 +1157,15 @@ export async function searchPoolIds(
     return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
   });
 
-  return {
-    ids: scored.slice(opts.offset, opts.offset + opts.limit).map((s) => s.id),
-    total: Math.min(scored.length, opts.cap),
-  };
+  const rankedGroups = new Map<string, string[]>();
+  for (const s of scored) {
+    const key = keyOf(s.id);
+    const group = rankedGroups.get(key);
+    if (group) group.push(s.id);
+    else rankedGroups.set(key, [s.id]);
+  }
+  const groups = [...rankedGroups.values()].slice(opts.offset, opts.offset + opts.limit);
+  return { ids: groups.flat(), groups, total: Math.min(rankedGroups.size, opts.cap) };
 }
 
 const PUBLIC_CATEGORY_MAP = new Map<PublicApiCategoryKey, ReadonlySet<string>>(

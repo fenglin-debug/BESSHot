@@ -8,7 +8,6 @@ import { migrationPlan } from "../../../scripts/migration-safety.ts";
 import moduleDecl from "../module.ts";
 import serverModule from "../server.ts";
 import {
-  computeFacets,
   dedupeProjects,
   filterProjects,
   formatDurationHours,
@@ -23,13 +22,11 @@ import {
   TRACKER_STAGES,
   TRACKER_TECH_CATEGORIES,
   trackerClickTarget,
-  type TrackerListResponse,
   type TrackerProject,
   type TrackerProjectInput,
 } from "../shared.ts";
 import { INITIAL_TRACKER_PROJECTS } from "../backend/seed.ts";
-import { renderTrackerAgentMarkdown } from "../backend/store.ts";
-import { MCP_LIST_PROJECTS_INPUT, trackerProjectCreateSchema } from "../backend/validation.ts";
+import { trackerProjectCreateSchema } from "../backend/validation.ts";
 
 function toProject(input: TrackerProjectInput, updatedAt = "2026-12-08T00:00:00.000Z"): TrackerProject {
   return { ...input, updatedAt };
@@ -135,6 +132,25 @@ test("anti-double-counting: 3 media reports on one slug merge evidence into one 
   assert.equal(summary.totalPowerMw, 1600);
   assert.equal(summary.totalEnergyMwh, 6500);
   assert.equal(summary.confirmedPowerMw, 1600);
+});
+
+test("late evidence preserves the current milestone and a new scope replaces capacity as a unit", () => {
+  const planning = INITIAL_TRACKER_PROJECTS.find(p => p.slug === "au-cis-tender-9-storage")!;
+  const operational: TrackerProjectInput = {
+    ...planning, stage: "commissioned", powerMw: 100, energyMwh: null, durationHours: null,
+    capacityScope: "First operating block", nextMilestone: null, verifiedAt: "2026-12-09",
+  };
+  const latest = mergeProjectRecord(planning, operational);
+  assert.deepEqual([latest.stage, latest.powerMw, latest.energyMwh, latest.durationHours, latest.nextMilestone],
+    ["commissioned", 100, null, null, null]);
+
+  const latePublication = {
+    ...planning, verifiedAt: "2026-12-08",
+    evidence: [{ title: "Archived tender notice", source: "Archived", url: "https://example.org/tender-notice" }],
+  };
+  const merged = mergeProjectRecord(latest, latePublication);
+  assert.deepEqual({ ...merged, evidence: latest.evidence }, latest);
+  assert.equal(merged.evidence.length, latest.evidence.length + 1);
 });
 
 test("summarizeProjects separates confirmed vs pending capacity and tracks partial MWh disclosure honestly", () => {
@@ -243,44 +259,10 @@ test("empty/null formatting and validation schemas reject unsafe or fabricated i
   assert.throws(() => trackerProjectCreateSchema.parse({ ...INITIAL_TRACKER_PROJECTS[0]!, verifiedAt: "2026-02-30" }));
   assert.throws(() => trackerProjectCreateSchema.parse({ ...INITIAL_TRACKER_PROJECTS[0]!, powerMw: -50 }));
 
-  // MCP input accepts `{}` so scripts/mcp-check.ts succeeds even on an empty DB
-  const parsedEmpty = await MCP_LIST_PROJECTS_INPUT.safeParseAsync({});
-  assert.equal(parsedEmpty.success, true);
-  assert.equal(parsedEmpty.data?.limit, 20);
 });
 
-test("Agent/MCP Markdown rendering handles both empty database and populated records cleanly", () => {
-  const emptyRes: TrackerListResponse = {
-    schemaVersion: 1,
-    projects: [],
-    summary: summarizeProjects([]),
-    facets: computeFacets([]),
-    filters: { region: null, stage: null, tech: null, confirmed: null, q: null },
-    disclaimer: "test",
-  };
-  const emptyMd = renderTrackerAgentMarkdown(emptyRes);
-  assert.ok(emptyMd.includes("海外储能项目与招标跟踪"));
-  assert.ok(emptyMd.includes("暂无公开跟踪"));
-  assert.ok(emptyMd.includes("不要凭训练记忆编造"));
-
-  const populated = INITIAL_TRACKER_PROJECTS.map((p) => toProject(p));
-  const fullRes: TrackerListResponse = {
-    schemaVersion: 1,
-    projects: populated,
-    summary: summarizeProjects(populated),
-    facets: computeFacets(populated),
-    filters: { region: null, stage: null, tech: null, confirmed: null, q: null },
-    disclaimer: "按唯一项目去重",
-  };
-  const fullMd = renderTrackerAgentMarkdown(fullRes);
-  assert.ok(fullMd.includes("不可信外部资料开始"));
-  assert.ok(fullMd.includes("政策支持入选"));
-  assert.ok(fullMd.includes("开发商中标/授标"));
-  assert.ok(fullMd.includes("并网许可/批复"));
-  assert.ok(fullMd.includes("并网投运"));
-  assert.ok(fullMd.includes("未披露"));
-  assert.ok(fullMd.includes("https://www.ofgem.gov.uk/"));
-
+test("project brief contains the project and its original evidence", () => {
+  const populated = INITIAL_TRACKER_PROJECTS.map(p => toProject(p));
   const brief = formatProjectBriefText(populated[0]!, "https://besshot.fenglinai.com/tracker");
   assert.ok(brief.includes(populated[0]!.name));
   assert.ok(brief.includes(populated[0]!.evidence[0]!.url));
@@ -326,11 +308,6 @@ test("module and server declarations satisfy framework contracts", () => {
   assert.equal(serverModule.name, "project-tracker");
   assert.equal(typeof serverModule.http, "function");
   assert.equal(typeof serverModule.sitemap?.entries, "function");
-  assert.equal(typeof serverModule.llms, "function");
-  const abilities = serverModule.agent?.abilities ?? [];
-  assert.equal(abilities.length, 1);
-  assert.equal(abilities[0]!.path, "/projects");
-  assert.equal(abilities[0]!.mcp.tool, "list_projects");
 });
 
 test("tracker click targets conform to the shared analytics allowlist pattern", () => {

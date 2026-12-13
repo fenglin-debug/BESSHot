@@ -34,7 +34,8 @@ before(async () => {
       CASE WHEN a.id = ${id(2106)} THEN 'withdrawn' ELSE 'public' END,
       ${T} || ' needle', ${[T]}, 'fixture summary', 'full', false, ${new Date(+now - 60_000)} FROM articles a WHERE a.source_id = ${SOURCE}`;
   await sql`INSERT INTO pool_search (article_id, direct, body)
-    SELECT article_id, search_text, CASE WHEN right(article_id, 4)::int % 2 = 0 THEN 'needle bodyonly' ELSE 'needle' END
+    SELECT article_id, search_text, CASE WHEN right(article_id, 4)::int % 4 = 0 THEN 'needle bodyonly subsetmarker'
+      WHEN right(article_id, 4)::int % 2 = 0 THEN 'needle bodyonly' ELSE 'needle' END
     FROM publications WHERE source_id = ${SOURCE} AND eligible`;
 });
 
@@ -43,21 +44,21 @@ after(async () => {
   await closeDb();
 });
 
-test('relevance ranks all candidates, caps the public total at 2000 and keeps empty page totals', async () => {
+test('relevance ranks all candidates, caps the public total at 1000 and keeps empty page totals', async () => {
   const first = await loadPool({ ...filters, q: `${T} needle`, tab: 'relevance' });
-  assert.equal(first.total, 2000);
+  assert.equal(first.total, 1000);
   assert.equal(first.pageCount, 50);
-  assert.equal(first.items.length, 40);
+  assert.equal(first.items.length, 20);
   assert.equal(first.items[0]!.id, id(1), 'title match outranks more recent body/direct matches');
   assert.equal(first.items[1]!.id, id(2107), 'ties use timeline then id descending');
   const last = await loadPool({ ...filters, q: `${T} needle`, tab: 'relevance', page: 500 });
   assert.equal(last.page, 50);
-  assert.equal(last.items.length, 40);
-  assert.equal(last.total, 2000);
+  assert.equal(last.items.length, 20);
+  assert.equal(last.total, 1000);
   const sparse = await loadPool({ ...filters, q: `${T} general`, tab: 'relevance', page: 2 });
   assert.deepEqual([sparse.total, sparse.items.length], [0, 0]);
-  const beyond = await loadPool({ ...filters, q: `${T} bodyonly`, tab: 'relevance', page: 50 });
-  assert.deepEqual([beyond.total, beyond.items.length, beyond.pageCount], [1052, 0, 27], 'an empty deep page still has the capped total');
+  const beyond = await loadPool({ ...filters, q: `${T} subsetmarker`, tab: 'relevance', page: 50 });
+  assert.deepEqual([beyond.total, beyond.items.length, beyond.pageCount], [526, 0, 27], 'an empty deep page still has the filtered total');
   const empty = await loadPool({ ...filters, q: 'absent-needle-xyz', tab: 'relevance', page: 50 });
   assert.deepEqual([empty.total, empty.items.length, empty.pageCount], [0, 0, 1]);
 });

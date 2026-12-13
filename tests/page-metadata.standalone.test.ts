@@ -31,7 +31,7 @@ import { dateLine } from "../apps/web/app/features/report/format.ts";
 import { startWebServer, type WebServer } from "../apps/web/tests/web-server.ts";
 
 const at = "2026-10-04T08:00:00.000Z";
-const item: FeedItemSummary = { id: "metadata-fixture", title: "可核实的测试报道", summary: "报道摘要", reason: null, source: { name: "Fixture" }, publishedAt: at, timelineAt: at, category: "policy", tags: [], score: 80, selected: true, channel: "news", x: null };
+const item: FeedItemSummary = { region: "欧洲", id: "metadata-fixture", title: "可核实的测试报道", summary: "报道摘要", reason: null, source: { name: "Fixture" }, publishedAt: at, timelineAt: at, category: "policy", tags: [], score: 80, selected: true, channel: "news", x: null };
 const detail: SiteItemDetail = { ...item, x: null, originalTitle: null, links: { original: "https://example.org/report" }, discoveredAt: at, story: null, readingMode: "full", author: null, body: { zh: "<p>可核实的测试正文。</p>", original: null, zhKind: "original", complete: true }, outline: [], relatedStories: [], topics: [], tagTopics: {}, daily: null, indexable: true, googleNoindex: false, markdownAvailable: true, group: null, hasTranslation: false, bodyLanguage: "zh", mentions: [] };
 /** Article pages by id: the fixture, one kept from Google only, one kept from every engine. */
 const details: Record<string, SiteItemDetail> = {
@@ -47,11 +47,17 @@ const details: Record<string, SiteItemDetail> = {
     x: { authorName: "Fixture Author", handle: "fixture", avatarUrl: null, quoted: null, media: [], article: false },
   },
 };
-const citation = (available: boolean): ReportCitation => ({ itemId: available ? item.id : "withdrawn", title: available ? item.title : "已撤下的旧头条", summary: item.summary, sourceName: item.source.name, sourceUrl: detail.links.original, sourceIconUrl: null, firstParty: true, publishedAt: at, available });
+const citation = (available: boolean): ReportCitation => ({ region: available ? "欧洲" : null, itemId: available ? item.id : "withdrawn", title: available ? item.title : "已撤下的旧头条", summary: item.summary, sourceName: item.source.name, sourceUrl: detail.links.original, sourceIconUrl: null, firstParty: true, publishedAt: at, available });
 /** A daily whose one entry was withdrawn: its highlights are only the reports a thin issue is filled with. */
 const leadless = (): ReportDetail => ({ ...report("daily"), key: "2026-10-05", lead: null, leadItemId: null,
   sections: [{ label: "政策监管", summary: null, items: [citation(false)] }], highlights: [{ ...citation(true), itemId: "metadata-pick", title: "同一时段值得一看的报道" }] });
 const report = (kind: ReportKind): ReportDetail => ({ kind, key: kind === "daily" ? "2026-10-04" : kind === "weekly" ? "2026-W40" : "2026-10", issueNumber: 1, title: `${SITE.name} 测试刊物`, generatedAt: at, lead: { title: "本期已验证的重要变化", leadParagraph: "本期的导读与依据。" }, leadItemId: item.id, overview: null, highlights: [citation(true)], sections: [], flashes: [], cover: null, metrics: {}, readingMinutes: 1, prev: null, next: null, mentions: [] });
+const coverageReport = (): ReportDetail => {
+  const one: ReportCitation = {...citation(true),itemId:"nsw-main",title:"新南威尔士第9轮长时储能招标 1,288 MW / 12,302 MWh", summary:"公布授标结果", country:"全球",region:"大洋洲",coverageKey:"nsw-ldes-9"};
+  const two: ReportCitation = {...one,itemId:"nsw-frv",title:"FRV Goonumbla 获授标",sourceName:"Another source"};
+  return {...report("daily"),key:"2026-10-06", lead:{title:one.title,leadParagraph:one.summary!},leadItemId:one.itemId, highlights:[one],
+    sections:[{label:"招标采购",summary:null,items:[one]},{label:"项目进展",summary:null,items:[two]}]};
+};
 const story: StoryDetail = { publicId: "metadata-story", title: "测试事件的最新进展", status: "settled", reportCount: 1, sourceCount: 1, firstReportAt: at, latestAt: at, digest: "当前可核实的事件综述。", digestUpdatedAt: "2026-10-04T09:00:00.000Z", summary: null, excerpt: null, latest: null, latestReport: null, whyHot: { participants48h: 0, newParticipants6h: 0, recentReports24h: 0, observationComplete: true, rank: null }, developments: [], officialReports: [], timeline: [{ id: item.id, title: item.title, summary: item.summary, source: { name: item.source.name, firstParty: true }, publishedAt: at, selected: true }], heat: [], related: [], topics: [], mentions: [] };
 /** Multiple reports from the same source still stay noindex. */
 const sameSourceStory: StoryDetail = { ...story, publicId: "metadata-story-same-source", reportCount: 3, sourceCount: 1 };
@@ -78,9 +84,9 @@ const api = createServer((req, res) => {
   if (path === "/api/site/timeline") {
     const filters = readFilters(url.searchParams);
     const hot = hasFeedFilters(filters) ? null : [{ rank: 1, title: "热门储能话题", heat: 120, trend: "up", storyPublicId: story.publicId, itemId: item.id, participants: [], participantCount: 2 }];
-    return send({ filters, cards: [{ key: item.id, anchorAt: at, item, group: null }], nextCursor: null, hot, dayCounts: { "2026-10-04": 1 } });
+    return send({ filters, cards: [{ key: item.id, anchorAt: at, item: { ...item, region: filters.region ?? "欧洲" }, group: null }], nextCursor: null, hot, dayCounts: { "2026-10-04": 1 } });
   }
-  if (path === "/api/site/pool") return send({ filters: { ...readFilters(url.searchParams), q: url.searchParams.get("q"), tab: url.searchParams.get("tab") ?? "time" }, items: [item], page: Number(url.searchParams.get("page") ?? 1), pageCount: 3, total: 100, todayCount: 1, freshness: at });
+  if (path === "/api/site/pool") return send({ filters: { ...readFilters(url.searchParams), q: url.searchParams.get("q"), tab: url.searchParams.get("tab") ?? "time" }, items: [{ ...item, region: readFilters(url.searchParams).region ?? "欧洲" }], page: Number(url.searchParams.get("page") ?? 1), pageCount: 3, total: 100, todayCount: 1, freshness: at });
   if (path === "/api/site/topics/catl") return send(topicPage(Number(url.searchParams.get("page") ?? 1)));
   const article = /^\/api\/site\/items\/([^/]+?)(?:\/original)?$/.exec(path)?.[1];
   if (article && details[article]) return send(details[article]);
@@ -95,6 +101,7 @@ const api = createServer((req, res) => {
     if (match[2]?.startsWith("navigation/")) return send({ items: index });
     if (match[2] === r.key) return send(r);
     if (match[1] === "daily" && match[2] === leadless().key) return send(leadless());
+    if (match[1] === "daily" && match[2] === coverageReport().key) return send(coverageReport());
   }
   res.statusCode = 404;
   send({ code: "not_found" });
@@ -122,7 +129,7 @@ test("feed navigation in both languages shares the same functional links across 
         return $("main a[href]").toArray().map(el => $(el).attr("href"));
       };
       const expected = await links(path);
-      assert(expected.some(href => href?.includes("category=")), path);
+      assert(expected.some(href => href?.includes("region=")), path);
       if (route === "/all") assert(expected.some(href => href?.includes("page=3") && href.includes("q=storage")), path);
       assert.deepEqual(await links(path + "&utm_source=newsletter&from=reader"), expected, path);
     }
@@ -130,15 +137,15 @@ test("feed navigation in both languages shares the same functional links across 
 });
 
 test("filtered feeds keep their exact content address but leave indexing to the public landing pages", async () => {
-  for (const base of ["/", "/all"]) for (const query of ["channel=news", "category=policy", "tag=CATL", "region=europe", "category=tenders&region=europe", "channel=x&category=tenders&tag=CATL&region=south-america"]) {
+  for (const base of ["/", "/all"]) for (const query of ["channel=news", "category=policy", "tag=CATL", "region=%E6%AC%A7%E6%B4%B2", "category=tenders&region=%E6%AC%A7%E6%B4%B2", "channel=x&category=tenders&tag=CATL&region=%E6%8B%89%E7%BE%8E"]) {
     const $ = await page(`${base}?${query}&utm_source=fixture&anchorAt=old&deep=1`);
     assert.equal($("meta[name=robots]").attr("content"), "noindex, follow", `${base}?${query}`);
     assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}${base}?${query}`);
     assert.ok($("main").text().includes(item.title));
   }
-  const $ = await page("/all?region=south-america&q=CATL&tab=relevance&page=2&anchorAt=old");
+  const $ = await page("/all?region=%E6%8B%89%E7%BE%8E&q=CATL&tab=relevance&page=2&anchorAt=old");
   assert.equal($("meta[name=robots]").attr("content"), "noindex, follow");
-  assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}/all?region=south-america&q=CATL&tab=relevance&page=2`);
+  assert.equal($("link[rel=canonical]").attr("href"), `${web.origin}/all?region=%E6%8B%89%E7%BE%8E&q=CATL&tab=relevance&page=2`);
 });
 
 test("ordinary feed pages remain indexable and normalize ignored parameters", async () => {
@@ -150,55 +157,72 @@ test("ordinary feed pages remain indexable and normalize ignored parameters", as
 });
 
 test("region filters expose the exact options, tag mappings, composable URLs, and rendered tabs on / and /all", async () => {
-  assert.deepEqual(REGION_FILTER_KEYS, ["europe", "north-america", "south-america", "middle-east", "australia", "southeast-asia"]);
-  assert.deepEqual(REGION_FILTERS.map((r) => [r.key, r.label.zh, [...r.tags]]), [
-    ["europe", "欧洲", ["欧洲", "英国"]],
-    ["north-america", "北美", ["美国", "北美"]],
-    ["south-america", "南美", ["拉美", "南美"]],
-    ["middle-east", "中东", ["中东"]],
-    ["australia", "澳洲", ["澳大利亚", "澳洲"]],
-    ["southeast-asia", "东南亚", ["东南亚"]],
+  assert.deepEqual(REGION_FILTER_KEYS, ["欧洲", "北美", "拉美", "中东", "非洲", "亚太", "南亚", "大洋洲"]);
+  assert.deepEqual(REGION_FILTERS.map((r) => [r.key, r.label.zh]), [
+    ["欧洲", "欧洲"],
+    ["北美", "北美"],
+    ["拉美", "拉美"],
+    ["中东", "中东"],
+    ["非洲", "非洲"],
+    ["亚太", "亚太"],
+    ["南亚", "南亚"],
+    ["大洋洲", "大洋洲"],
   ]);
-  assert.equal(isRegionFilterKey("europe"), true);
+  assert.equal(isRegionFilterKey("欧洲"), true);
+  assert.equal(isRegionFilterKey("亚太"), true);
+  assert.equal(isRegionFilterKey("china"), false);
   assert.equal(isRegionFilterKey("antarctica"), false);
   assert.equal(isRegionFilterKey("toString"), false);
-  assert.equal(regionFilterLabel("europe", "zh"), "欧洲");
-  assert.equal(regionFilterLabel("europe", "en"), "Europe");
-  assert.deepEqual(regionFilterTags("europe"), ["欧洲", "英国"]);
+  assert.equal(regionFilterLabel("欧洲", "zh"), "欧洲");
+  assert.equal(regionFilterLabel("欧洲", "en"), "Europe");
+  assert.ok(regionFilterTags("欧洲").includes("欧盟"));
+  assert.ok(regionFilterTags("欧洲").includes("英国"));
+  assert.ok(regionFilterTags("大洋洲").includes("澳大利亚"));
+  assert.ok(regionFilterTags("大洋洲").includes("新西兰"));
+  assert.ok(regionFilterTags("亚太").includes("日本"));
+  assert.ok(regionFilterTags("南亚").includes("印度"));
+  assert.ok(regionFilterTags("亚太").includes("中国"));
+  assert.ok(regionFilterTags("亚太").includes("中国香港"));
 
-  const parsed = readFilters(new URLSearchParams("category=tenders&region=europe"));
-  assert.deepEqual(parsed, { channel: "all", category: "tenders", tag: null, region: "europe" });
+  const parsed = readFilters(new URLSearchParams("category=tenders&region=%E6%AC%A7%E6%B4%B2&tech=ldes&role=epc"));
+  assert.deepEqual(parsed, { channel: "all", category: "tenders", tag: null, region: "欧洲", tech: "ldes", role: "epc" });
   assert.equal(hasFeedFilters(parsed), true);
-  assert.equal(hasFeedFilters({ channel: "all", category: null, tag: null, region: "middle-east" }), true);
+  assert.equal(hasFeedFilters({ channel: "all", category: null, tag: null, region: "中东" }), true);
   assert.equal(hasFeedFilters({ channel: "all", category: null, tag: null, region: null }), false);
   assert.equal(hasFeedFilters({ channel: "all", category: null, tag: null }), false);
-  assert.deepEqual(filterParams(parsed), { channel: null, category: "tenders", tag: null, region: "europe" });
-  assert.deepEqual(filterKeep(parsed), { channel: null, category: "tenders", region: "europe" });
-  assert.equal(feedListPath("/all", new URLSearchParams("q=CATL&tab=relevance&page=3"), { region: "south-america" }), "/all?region=south-america&q=CATL&tab=relevance");
-  assert.equal(feedListPath("/", new URLSearchParams("region=europe"), { category: "tenders", channel: null }), "/?category=tenders&region=europe");
+  assert.deepEqual(filterParams(parsed), { channel: null, category: "tenders", tag: null, region: "欧洲", tech: "ldes", role: "epc" });
+  assert.deepEqual(filterKeep(parsed), { channel: null, category: "tenders", region: "欧洲", tech: "ldes", role: "epc" });
+  assert.equal(feedListPath("/all", new URLSearchParams("q=CATL&tab=relevance&page=3"), { region: "拉美" }), "/all?region=%E6%8B%89%E7%BE%8E&q=CATL&tab=relevance");
+  assert.equal(feedListPath("/", new URLSearchParams("region=%E6%AC%A7%E6%B4%B2"), { category: "tenders", channel: null }), "/?category=tenders&region=%E6%AC%A7%E6%B4%B2");
 
   for (const base of ["/", "/all"] as const) {
     const $ = await page(base);
     const nav = $("nav[aria-label='地区筛选']");
     assert.equal(nav.length, 1, `${base}: renders region filter nav`);
-    assert.deepEqual(nav.find("a").toArray().map((el) => $(el).text()), ["全部", "欧洲", "北美", "南美", "中东", "澳洲", "东南亚"]);
+    assert.deepEqual(nav.find("a").toArray().map((el) => $(el).text()), ["全部", "欧洲", "北美", "拉美", "中东", "非洲", "亚太", "南亚", "大洋洲"]);
     assert.equal(nav.find("a").eq(0).attr("href"), base);
-    assert.equal(nav.find("a").eq(1).attr("href"), `${base}?region=europe`);
+    assert.equal(nav.find("a").eq(1).attr("href"), `${base}?region=%E6%AC%A7%E6%B4%B2`);
     assert.equal(nav.find("a").eq(1).attr("rel"), "nofollow");
   }
+  const homePage = await page("/");
+  assert.equal(homePage("nav[aria-label='筛选']").length, 0, "/: category tabs removed from home desktop filter bar");
+  assert.equal(homePage("select[aria-label='技术路线']").length, 0, "/: business facet dropdowns removed from home");
 
   const combinedHome = await page("/?category=tenders");
-  assert.equal(combinedHome("nav[aria-label='地区筛选'] a").filter((_, el) => combinedHome(el).text() === "欧洲").attr("href"), "/?category=tenders&region=europe");
+  assert.equal(combinedHome("nav[aria-label='地区筛选'] a").filter((_, el) => combinedHome(el).text() === "欧洲").attr("href"), "/?category=tenders&region=%E6%AC%A7%E6%B4%B2");
   assert.equal(combinedHome("section[aria-labelledby='hot-topics']").length, 0);
 
   const unfilteredHome = await page("/");
   assert.equal(unfilteredHome("section[aria-labelledby='hot-topics']").length, 1);
   assert.ok(unfilteredHome("section[aria-labelledby='hot-topics']").text().includes("热门储能话题"));
 
-  const combinedAll = await page("/all?q=CATL&region=south-america");
-  assert.equal(combinedAll("nav[aria-label='地区筛选'] a[aria-current='page']").text(), "南美");
-  assert.equal(combinedAll("nav[aria-label='筛选'] a").filter((_, el) => combinedAll(el).text() === "招标采购").attr("href"), "/all?category=tenders&region=south-america&q=CATL");
-  assert.equal(combinedAll("form[role='search'] input[name='region']").attr("value"), "south-america");
+  const combinedAll = await page("/all?q=CATL&region=%E6%8B%89%E7%BE%8E&tech=ldes&role=epc");
+  assert.equal(combinedAll("nav[aria-label='地区筛选'] a[aria-current='page']").text(), "拉美");
+  assert.equal(combinedAll("nav[aria-label='筛选']").length, 0, "/all: category tabs removed from desktop filter bar");
+  assert.equal(combinedAll("select[aria-label='技术路线']").length, 0, "/all: business facet dropdowns removed");
+  assert.equal(combinedAll("form[role='search'] input[name='region']").attr("value"), "拉美");
+  assert.equal(combinedAll("form[role='search'] input[name='tech']").attr("value"), "ldes");
+  assert.equal(combinedAll("form[role='search'] input[name='role']").attr("value"), "epc");
 });
 
 test("全部动态's later pages leave search to its first page and keep their links followed", async () => {
@@ -380,8 +404,8 @@ test("story metadata describes the visible collection, current summary and repor
   assert.equal(article.image, `${web.origin}/og/stories/${severalReports.publicId}.png`);
 });
 
-test("entry pages keep one accessible heading each and distinct metadata across agent tabs", async () => {
-  for (const path of ["/", "/all", "/hot", `/items/${item.id}`, "/items/metadata-xpost"]) {
+test("entry pages keep one accessible heading and retired page redirects", async () => {
+  for (const path of ["/", "/all", "/hot", "/about", `/items/${item.id}`, "/items/metadata-xpost"]) {
     const $ = await page(path);
     assert.equal($("h1").length, 1, `${path}: exactly one h1`);
     assert.ok($("h1").text().trim().length > 0, `${path}: non-empty h1`);
@@ -390,10 +414,31 @@ test("entry pages keep one accessible heading each and distinct metadata across 
   const article = structured(await page(`/items/${item.id}`)).find((entry) => entry["@type"] === "NewsArticle")!;
   assert.ok(Array.isArray(article.articleSection) && article.articleSection.length > 0, "article carries section metadata");
 
-  const [agentDefault, agentRss, agentApi] = await Promise.all([page("/agent"), page("/agent?tab=rss"), page("/agent?tab=api")]);
-  const titles = [agentDefault("title").text(), agentRss("title").text(), agentApi("title").text()];
-  assert.equal(new Set(titles).size, 3, `each agent tab keeps a distinct title: ${titles.join(" | ")}`);
-  const descriptions = [agentDefault("meta[name=description]").attr("content"), agentRss("meta[name=description]").attr("content"), agentApi("meta[name=description]").attr("content")];
-  assert.equal(new Set(descriptions).size, 3, "each agent tab keeps a distinct description");
-  assert.ok(structured(agentRss).some((entry) => entry["@type"] === "BreadcrumbList"));
+  const retired = await fetch(web.origin + "/agent", { redirect: "manual" });
+  assert.equal(retired.status, 301);
+  assert.equal(retired.headers.get("location"), "/");
+  const trackerRes = await fetch(web.origin + "/tracker", { redirect: "manual" });
+  assert.equal(trackerRes.status, 302, "/tracker redirects when ENABLE_PROJECT_TRACKER is false");
+  assert.equal(trackerRes.headers.get("location"), "/");
+});
+
+test("daily lead displays persisted region and folds the second section's duplicate", async () => {
+  const $=await page("/daily/2026-10-06");
+  assert.equal($("main [aria-label='标签'] a").filter((_,el)=>$(el).text()==="大洋洲").length,1);
+  assert.equal($("main [aria-label='标签'] a").filter((_,el)=>$(el).text()==="全球").length,0);
+  assert.ok($("main details summary").toArray().some(el=>$(el).text().includes("另外 1 家也报道了")));
+  assert.equal($("main h3").filter((_,el)=>$(el).text().includes("FRV Goonumbla")).length,0);
+  assert.ok($("main details a").toArray().some(el=>$(el).text()==="FRV Goonumbla 获授标"));
+});
+
+test("legacy region bookmarks redirect once to the exact canonical field", async () => {
+  for (const base of ["/", "/all"]) {
+    const response = await fetch(web.origin + base + "?region=oceania", {redirect:"manual"});
+    assert.equal(response.status,308);
+    const target = new URL(response.headers.get("location")!,web.origin);
+    assert.equal(target.searchParams.get("region"),"大洋洲");
+    const $ = await page(target.pathname + target.search);
+    assert.equal($("nav[aria-label='地区筛选'] a[aria-current='page']").text(),"大洋洲");
+    assert.equal($("main [data-region]").first().text(),"大洋洲");
+  }
 });

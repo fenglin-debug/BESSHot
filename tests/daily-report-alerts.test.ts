@@ -4,7 +4,9 @@ import { after, before, beforeEach, test } from "node:test";
 import { beijingAt } from "@aihot/contracts/time";
 import { closeDb, sql } from "@aihot/backend/db";
 import { getBoss, stopBoss } from "@aihot/backend/jobs/queue";
-import { checkAlerts, collectFindings } from "@aihot/backend/operations/alerts";
+import { checkAlerts as checkAlertRound, collectFindings } from "@aihot/backend/operations/alerts";
+
+const checkAlerts = (now: number) => checkAlertRound(now, async () => "sent");
 
 const at = (date: string, time = "10:00") => beijingAt(date, time).getTime();
 const key = (date: string) => `report.daily:${date}`;

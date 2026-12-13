@@ -1,7 +1,11 @@
 // Failed jobs must redact database passwords and secrets, and offsite backup defaults to required in production.
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
-import { offsiteBackupRequired, backupScheduled, backupConfigured } from "@aihot/backend/operations/backup";
+import { offsiteBackupRequired, backupScheduled, backupConfigured, readLocalBackupManifest } from "@aihot/backend/operations/backup";
+import { describeBackupState } from "@aihot/backend/operations/alerts";
 import { jobErrorText, redactJobError } from "@aihot/backend/lib/redact";
 
 test("job history redacts database URLs, bearer tokens, PGPASSWORD, and secret query parameters", () => {
@@ -44,5 +48,63 @@ test("offsite backup is required in production unless the operator opts out", ()
       if (savedStore[k] === undefined) delete process.env[k];
       else process.env[k] = savedStore[k];
     }
+  }
+});
+
+test("describeBackupState reports uploaded objects accurately when packing and upload both fail", () => {
+  const at = "2026-12-03T04:10:00.000Z";
+  assert.equal(describeBackupState(null), "");
+  assert.equal(describeBackupState({ at, uploaded: true, objects: [] }), "");
+  assert.equal(
+    describeBackupState({ at, uploaded: false, objects: [], filesError: "tar failed", uploadError: "HTTP 403" }),
+    "附件打包失败：tar failed；异地上传失败：HTTP 403",
+  );
+  assert.equal(
+    describeBackupState({
+      at,
+      uploaded: false,
+      objects: [{ key: "daily/aihot-20261203.dump", bytes: 100, sha256: "abc" }],
+      filesError: "tar failed",
+    }),
+    "数据库已上传；附件打包失败：tar failed",
+  );
+  assert.equal(
+    describeBackupState({
+      at,
+      uploaded: false,
+      objects: [{ key: "daily/aihot-20261203.dump", bytes: 100, sha256: "abc" }],
+      uploadError: "HTTP 403",
+    }),
+    "本地已备份；数据库已上传；异地上传失败：HTTP 403",
+  );
+  assert.equal(
+    describeBackupState({
+      at,
+      uploaded: false,
+      objects: [{ key: "local-only:aihot-20261203.dump", bytes: 100, sha256: "abc" }],
+      uploadError: "missing creds",
+    }),
+    "本地已备份；异地上传失败：missing creds",
+  );
+  assert.equal(describeBackupState({ at, uploaded: false, objects: [] }), "未上传");
+});
+
+test("readLocalBackupManifest returns null on missing, truncated, or invalid manifest without modifying disk", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "aihot-manifest-read-"));
+  try {
+    assert.equal(await readLocalBackupManifest(dir, "aihot"), null);
+
+    const manifestPath = path.join(dir, "aihot-latest.json");
+    const truncated = '{"latest":{"id":';
+    await writeFile(manifestPath, truncated, "utf8");
+    assert.equal(await readLocalBackupManifest(dir, "aihot"), null);
+    assert.equal(await readFile(manifestPath, "utf8"), truncated);
+
+    const badShape = JSON.stringify({ latest: { id: "x", dump: "a.dump", files: 123 } });
+    await writeFile(manifestPath, badShape, "utf8");
+    assert.equal(await readLocalBackupManifest(dir, "aihot"), null);
+    assert.equal(await readFile(manifestPath, "utf8"), badShape);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });

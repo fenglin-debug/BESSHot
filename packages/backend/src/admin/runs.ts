@@ -6,6 +6,7 @@ import { sql } from "../db.ts";
 import { listHeartbeats } from "../operations/heartbeat.ts";
 import { audit } from "../audit.ts";
 import { failureGroupSql, requeueFailed } from "../jobs/content.ts";
+import { QUEUES } from "../jobs/queue.ts";
 import { groupingOverview, waitingSelectedNews } from "../operations/grouping.ts";
 import { awaitingRelease } from "../providers/receipts.ts";
 
@@ -51,8 +52,13 @@ export async function runsOverview(): Promise<Runs> {
       SELECT name, state, count(*)::int AS n, min(created_on) AS oldest FROM pgboss.job
       WHERE state IN ('created', 'retry', 'active') GROUP BY 1, 2 ORDER BY 1, 2`,
     sql<Runs["failedJobs"]>`
-      SELECT name, count(*)::int AS failed, max(completed_on) AS last, left((array_agg(output::text ORDER BY completed_on DESC))[1], 300) AS last_output
-      FROM pgboss.job WHERE state = 'failed' AND completed_on > now() - interval '24 hours' GROUP BY 1 ORDER BY 2 DESC, 1`,
+      SELECT name, count(*) FILTER (WHERE state = 'failed')::int AS failed,
+        count(*) FILTER (WHERE state = 'completed')::int AS business_failed,
+        max(completed_on) AS last, left((array_agg(output::text ORDER BY completed_on DESC))[1], 300) AS last_output
+      FROM pgboss.job WHERE completed_on > now() - interval '24 hours'
+        AND (state = 'failed' OR (state = 'completed' AND name IN (${QUEUES.fetchSource}, ${QUEUES.fetchXShard})
+          AND output->>'status' = 'failed' AND output->>'outcome' IS DISTINCT FROM 'budget'))
+      GROUP BY 1 ORDER BY count(*) DESC, name`,
     sql<Runs["lagging"]>`
       SELECT id, name, kind, health, fail_count, last_ok_at, last_fetch_at, next_fetch_at, interval_minutes, left(last_error, 200) AS last_error
       FROM sources

@@ -91,12 +91,12 @@ export async function checkWorkerHeartbeat(now = Date.now(), deliver: AlertSend 
     const value: WatchValue = { state: next, since, notified: false, notifyAfter: new Date(now + WATCH_RETRY_MS).toISOString() };
     await tx`INSERT INTO settings (key, value, updated_by) VALUES ('watchdog.worker', ${tx.json(value as never)}, 'api')
              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`;
-    return { wakeSince: down ? opened : null, send: { next, opened, hasHb: !!hb, hbAt: hb?.updated_at ?? null } };
+    return { wakeSince: down ? opened : null, send: { next, opened, hasHb: !!hb, hbAt: hb?.updated_at ?? null, notifyAfter: value.notifyAfter! } };
   });
 
   if (!outcome) return;
   if (outcome.send) {
-    const { next, opened, hasHb, hbAt } = outcome.send;
+    const { next, opened, hasHb, hbAt, notifyAfter } = outcome.send;
     let woken = false;
     if (next === "down" && deliver === sendAlert) {
       woken = await wakeAgent({ ...WORKER_DOWN, since: opened }, now);
@@ -114,7 +114,7 @@ export async function checkWorkerHeartbeat(now = Date.now(), deliver: AlertSend 
     const result = await deliver(msg.title, msg.lines);
     if (result === "sent") {
       await sql`UPDATE settings SET value = value || '{"notified":true}'::jsonb, updated_at = now()
-                WHERE key = 'watchdog.worker' AND value->>'state' = ${next}`;
+                WHERE key = 'watchdog.worker' AND value->>'state' = ${next} AND value->>'notifyAfter' = ${notifyAfter}`;
     }
   } else if (outcome.wakeSince && deliver === sendAlert) {
     await wakeAgent({ ...WORKER_DOWN, since: outcome.wakeSince });

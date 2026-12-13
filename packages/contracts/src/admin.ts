@@ -332,7 +332,7 @@ export interface AdminRuns {
   jobs: Array<{ job: string; started_at: Timestamp; finished_at: Timestamp | null; status: string; error: string | null; failed_24h: number; runs_24h: number }>;
   timeline: Array<{ id: number; job: string; started_at: Timestamp; finished_at: Timestamp | null; status: string; error: string | null }>;
   queues: Array<{ name: string; state: string; n: number; oldest: Timestamp }>;
-  failedJobs: Array<{ name: string; failed: number; last: Timestamp | null; last_output: string | null }>;
+  failedJobs: Array<{ name: string; failed: number; business_failed: number; last: Timestamp | null; last_output: string | null }>;
   grouping: {
     waiting: number;
     needsAttention: number;
@@ -383,8 +383,13 @@ export interface AdminSettings {
 
 export interface AdminPageviews {
   day: string;
-  today: number;
-  total: number;
+  todayPv: number;
+  todayUv: number;
+  totalPv: number;
+  totalUv: number;
+  legacyToday: number;
+  legacyTotal: number;
+  filtered: { bot: number; invalid: number; duplicate: number; rateLimited: number };
 }
 
 // Models and evaluation

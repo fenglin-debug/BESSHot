@@ -6,7 +6,7 @@ import { after, before, test } from "node:test";
 import { closeDb, sql } from "@aihot/backend/db";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { getBoss, stopBoss } from "@aihot/backend/jobs/queue";
-import { checkAlerts, collectFindings, providerStops, sendDigest } from "@aihot/backend/operations/alerts";
+import { checkAlerts as checkAlertRound, collectFindings, providerStops, sendDigest } from "@aihot/backend/operations/alerts";
 import { CAPABILITIES, invalidateModelCache, modelFor, modelRoute, stepsOnService } from "@aihot/backend/editorial/models";
 import { installModules, serverModules } from "@aihot/backend/modules";
 import { MODELS } from "@aihot/backend/providers/llm";
@@ -19,6 +19,7 @@ process.env.COLLECT_ENABLED = "false";
 process.env.MODEL_CALLS_ENABLED = "false";
 
 const T = tag();
+const checkAlerts = (now: number) => checkAlertRound(now, async () => "sent");
 const SOURCE = `test-alerts-${T}`;
 const stuckIds: string[] = [];
 before(async () => {
@@ -68,6 +69,75 @@ test("an outage is announced once, repeated hourly, and closed with one recovery
   } finally {
     process.env.COLLECT_ENABLED = "false";
     process.env.MODEL_CALLS_ENABLED = "false";
+  }
+});
+
+test("disabled and failed operations delivery stays observable without acknowledging the notice", async () => {
+  const at = Date.now();
+  const key = "test.disabled.owner";
+  const pending = { key, title: "Pending alert", level: "today" as const, owner: "only" as const };
+  const installed = serverModules();
+  let finding = [pending];
+  installModules([...installed, { name: "test-owner-alert", alerts: async () => finding }]);
+  const saved = process.env.FEISHU_INTERNAL_ENABLED;
+  process.env.FEISHU_INTERNAL_ENABLED = "false";
+  const state = async () => (await sql`SELECT value FROM settings WHERE key='alerts.state'`)[0]!.value[key];
+  try {
+    const disabled = await checkAlertRound(at);
+    assert.ok(disabled.open.includes(key));
+    assert.equal(disabled.attempted[key], "disabled");
+    assert.ok(!disabled.sent.includes(key));
+    assert.equal((await state()).sentAt, undefined);
+    assert.equal((await state()).delivery.status, "disabled");
+    assert.equal((await checkAlertRound(at + 600_000)).attempted[key], undefined, "disabled delivery is not tried on every poll");
+
+    await assert.rejects(checkAlertRound(at + 1_200_000, async () => { throw new Error("stub failed"); }), /stub failed/);
+    assert.equal((await state()).sentAt, undefined);
+    assert.equal((await state()).delivery.status, "failed");
+    assert.equal((await state()).since, new Date(at).toISOString());
+
+    const sent = await checkAlerts(at + 1_800_000);
+    assert.ok(sent.sent.includes(key));
+    assert.equal((await state()).sentAt, new Date(at + 1_800_000).toISOString());
+
+    finding = [];
+    const recovery = await checkAlertRound(at + 2_400_000);
+    assert.ok(recovery.closed.includes(key), "recovery is recorded even while sending is off");
+    assert.equal(recovery.attempted[`${key}:recovered`], "disabled");
+    assert.ok(!recovery.sent.includes(`${key}:recovered`));
+    assert.ok(!(await checkAlerts(at + 3_000_000)).sent.includes(`${key}:recovered`));
+  } finally {
+    installModules(installed);
+    if (saved === undefined) delete process.env.FEISHU_INTERNAL_ENABLED;
+    else process.env.FEISHU_INTERNAL_ENABLED = saved;
+    await sql`UPDATE settings SET value = value - ${key} WHERE key = 'alerts.state'`;
+  }
+});
+
+test("a small site's guarded DNS outage is visible without treating one source or quiet sources as failed", async () => {
+  process.env.COLLECT_ENABLED = "true";
+  const now = Date.now();
+  const ids = Array.from({ length: 30 }, (_, i) => `${SOURCE}-dns-${i}`);
+  const findings = async () => (await collectFindings(now)).find((finding) => finding.key === "content.fetch");
+  const run = async (sourceIds: string[], status: "ok" | "failed", age: number) => sql`
+    INSERT INTO fetch_runs (source_id, started_at, finished_at, status, error, found_count, new_count)
+    SELECT id, ${new Date(now - age)}, ${new Date(now - age)}, ${status},
+      CASE WHEN ${status} = 'failed' THEN 'Blocked private address for ' || id || '.example' END, 0, 0
+    FROM unnest(${sourceIds}::text[]) id`;
+  try {
+    await sql`INSERT INTO sources (id, name, kind, next_fetch_at) SELECT id, id, 'rss', '2100-01-01' FROM unnest(${ids}::text[]) id`;
+    await run(ids, "ok", 3_000);
+    await run(ids.slice(0, 1), "failed", 2_000);
+    assert.equal(await findings(), undefined);
+    await run(ids.slice(1), "failed", 2_000);
+    const outage = await findings();
+    assert.match(outage!.title, /域名解析.*拒绝/);
+    assert.match(outage!.impact!, /30 个信源.*30 个/);
+    await run(ids, "ok", 1_000);
+    assert.equal(await findings(), undefined, "verified quiet fetches resolve the incident");
+  } finally {
+    await sql`DELETE FROM sources WHERE id IN ${sql(ids)}`;
+    process.env.COLLECT_ENABLED = "false";
   }
 });
 

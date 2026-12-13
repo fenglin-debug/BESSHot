@@ -3,8 +3,6 @@
 import { tag } from "./setup.ts";
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { MCP_TOOL_NAMES } from "@aihot/contracts/mcp";
 import { closeDb, sql } from "@aihot/backend/db";
 import { upsertMaterial } from "@aihot/backend/content/materials";
 import { setSeoIndexed } from "@aihot/backend/admin/content";
@@ -53,19 +51,11 @@ test("every search matches the source name readers see and excludes its internal
   const visible = `Visible${key}`;
   const internal = `Internal${key}`;
   const id = await fixture(`${visible}（${internal}）`);
-  const address = await app.listen({ host: "127.0.0.1", port: 0 });
-  const client = new Client({ name: "outlet-search", version: "1.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${address}/api/mcp`)));
-  try {
     for (const [query, expected] of [[visible, true], [internal, false]] as const) {
-      for (const prefix of ["/api/site/pool?q=", "/api/v1/items?mode=all&q=", "/api/v1/agent/search?q="]) {
+      for (const prefix of ["/api/site/pool?q=", "/api/v1/items?mode=all&q="]) {
         const res = await app.inject(`${prefix}${encodeURIComponent(query)}`);
         assert.equal(res.statusCode, 200, prefix);
         assert.equal(res.body.includes(id), expected, `${prefix}${query}`);
       }
-      const result = await client.callTool({ name: MCP_TOOL_NAMES.search, arguments: { q: query } });
-      assert.equal(result.isError, undefined);
-      assert.equal(JSON.stringify(result.structuredContent).includes(id), expected, `MCP ${query}`);
     }
-  } finally { await client.close(); }
 });

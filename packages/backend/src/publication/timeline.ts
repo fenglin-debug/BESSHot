@@ -1,16 +1,19 @@
-// Selected news timeline: ordinary reports fold by fact; standalone and independent-source articles
-// keep their own cards. Each ordinary fact stays at its first appearance.
-import type { GroupInfo, TimelineCard, TimelineFilters, TimelineResponse } from "@aihot/contracts/site";
-import { beijingDate, beijingMidnight } from "@aihot/contracts/time";
+// Selected news timeline: fact anchors fold into same-day coverage of one event.
+import { TENDER_COVERAGE, coverageBatchKey } from "@aihot/industry/coverage";
+import { formatPowerCapacity } from "@aihot/contracts/units";
+import type { CoverageReport, GroupInfo, TimelineCard, TimelineFilters, TimelineResponse } from "@aihot/contracts/site";
+import { BEIJING_TIMEZONE, beijingDate, beijingMidnight } from "@aihot/contracts/time";
 import { sql } from "../db.ts";
 import { cachedByKey } from "../lib/cache.ts";
 import { pickRepresentative, REPRESENTATIVE_COLUMNS, type RepresentativeRow } from "./representative.ts";
 import { decodeCursor, encodeCursor, InvalidCursorError, queryBinding } from "../lib/cursor.ts";
 import {
-  ITEM_COLUMNS, ITEM_FROM, categoryCondition, channelCondition, regionCondition, tagCondition, toFeedItemSummary,
+  ITEM_COLUMNS, ITEM_FROM, categoryCondition, channelCondition, facetCondition, regionCondition, tagCondition, toFeedItemSummary,
   type ItemRow,
 } from "./items.ts";
-import { evidenceCondition, foldableSelectionCondition, listedCondition, ownFactEvidenceCondition, selectedCondition } from "./scope.ts";
+import { parseProjectLead, projectLeadColumn } from "./project-lead.ts";
+import { publicSourceName } from "./rules.ts";
+import { compositeCondition, evidenceCondition, foldableSelectionCondition, listedCondition, ownFactEvidenceCondition, selectedCondition } from "./scope.ts";
 
 export interface TimelineQuery extends TimelineFilters {
   cursor?: string | null;
@@ -20,49 +23,83 @@ export interface TimelineQuery extends TimelineFilters {
 
 interface GroupRow {
   gk: string;
-  anchor_at: Date;
+  anchor: number;
+  facts: number[];
+  itemIds: string[];
+  batch: string | null;
 }
 
 function filterSql(q: TimelineQuery) {
-  return sql`${channelCondition(q.channel)} ${categoryCondition(q.category)} ${tagCondition(q.tag)} ${regionCondition(q.region)}`;
+  return sql`${channelCondition(q.channel)} ${categoryCondition(q.category)} ${tagCondition(q.tag)} ${regionCondition(q.region)} ${facetCondition("tech", q.tech)} ${facetCondition("role", q.role)}`;
 }
 
 function binding(q: TimelineQuery): string {
-  return queryBinding({ c: q.channel, k: q.category, t: q.tag, r: q.region ?? null });
+  return queryBinding({ c: q.channel, k: q.category, t: q.tag, r: q.region ?? null, tech: q.tech ?? null, role: q.role ?? null });
 }
 
-/**
- * Public pool reports linked to the given facts, under the same
- * filters (non-selected included): the sets "另外 N 家也报道了" expands and the group counts come from.
- */
-async function groupPool(q: TimelineQuery, now: Date, factIds: number[]) {
-  if (!factIds.length) return [];
-  return sql<{ fact_id: number; article_id: string; source_id: string }[]>`
-    SELECT DISTINCT f.id AS fact_id, p.article_id, p.source_id
-    FROM facts f JOIN fact_articles fa ON fa.fact_id = f.id JOIN publications p ON p.article_id = fa.article_id
-    WHERE f.id IN ${sql(factIds)}
-      AND ${evidenceCondition()} AND ${listedCondition(now)} ${filterSql(q)}`;
-}
-
-/**
- * The selected set grouped into cards (fact or standalone item) with their anchor times, newest
- * first. Every timeline page and its day counts read this list; it is kept for five seconds per
- * filter scope (a newly selected report appears at most that much later).
- */
+/** The selected fact anchors are computed first. Follow-ups on another Beijing day get their own card. */
 const groupedAnchors = cachedByKey(binding, (q: TimelineQuery) => queryGroupedAnchors(q, new Date()), { freshMs: 5000, maxStaleMs: 5000, maxKeys: 50 });
 
-async function queryGroupedAnchors(q: TimelineQuery, now: Date) {
-  const rows = (
-    await sql<{ gk: string; anchor_at: Date }[]>`
-      WITH base AS MATERIALIZED (
-        SELECT p.sort_at, CASE WHEN p.fact_id IS NOT NULL AND ${ownFactEvidenceCondition()} AND ${foldableSelectionCondition()}
-          THEN 'f' || p.fact_id::text ELSE 'a' || p.article_id END AS gk
-        FROM publications p
-        WHERE ${selectedCondition(now)} ${filterSql(q)}
-      )
-      SELECT gk, min(sort_at) AS anchor_at FROM base GROUP BY gk ORDER BY anchor_at DESC, gk COLLATE "C" DESC`
-  ).map((r) => ({ gk: r.gk, anchor: r.anchor_at.getTime() }));
-  return rows;
+const BATCH_TEXT = sql`concat_ws(' ', p.title, CASE WHEN NOT p.suppress_original THEN p.original_title END, p.summary)`;
+const batchCoverage = sql`CASE ${TENDER_COVERAGE.map((rule) => sql`
+  WHEN p.category IN ('tenders', 'projects', 'policy', 'market')
+    AND ${BATCH_TEXT} ~* ${rule.programme} AND ${BATCH_TEXT} ~* ${rule.batch} AND ${BATCH_TEXT} ~* ${rule.context}
+    AND (NOT ${compositeCondition()} ${rule.relatedCompositeHeadline ? sql`OR p.title ~* ${rule.relatedCompositeHeadline}` : sql``})
+    ${rule.excludedHeadline ? sql`AND concat_ws(' ', p.title, p.original_title) !~* ${rule.excludedHeadline}` : sql``}
+    AND p.title !~* '开工|投运|并网|融资|签署EPC|正式运营|financial close|commissioned|groundbreaking|begins construction'
+  THEN ${rule.key}::text`)} END`;
+
+const TIMELINE_MAX_AGE_DAYS = 60;
+
+async function queryGroupedAnchors(q: TimelineQuery, now: Date): Promise<GroupRow[]> {
+  const cutoff = new Date(now.getTime() - TIMELINE_MAX_AGE_DAYS * 86_400_000);
+  const rows = await sql<{ group_key: string; anchor_at: Date; fact_id: number | null; items: string[]; event_batch: string | null }[]>`
+    WITH selected AS MATERIALIZED (
+      SELECT p.article_id, coalesce(p.published_at, p.sort_at) AS effective_at,
+        CASE WHEN ${ownFactEvidenceCondition()} AND ${foldableSelectionCondition()} THEN p.fact_id END AS fact_id,
+        CASE WHEN ${foldableSelectionCondition()} THEN ${batchCoverage} END AS batch,
+        CASE WHEN ${foldableSelectionCondition()} THEN p.coverage_key END AS coverage_key
+      FROM publications p
+      WHERE ${selectedCondition(now)} AND coalesce(p.published_at, p.timeline_at) >= ${cutoff} ${filterSql(q)}
+    ), facts_or_items AS (
+      SELECT fact_id, CASE WHEN fact_id IS NULL THEN article_id END AS single_id,
+        min(effective_at) AS anchor_at, max(effective_at) AS latest_at, CASE WHEN count(DISTINCT batch) = 1 THEN min(batch) END AS batch,
+        CASE WHEN count(DISTINCT coverage_key) = 1 THEN min(coverage_key) END AS coverage_key,
+        array_agg(article_id ORDER BY article_id COLLATE "C") AS items
+      FROM selected GROUP BY fact_id, CASE WHEN fact_id IS NULL THEN article_id END
+    ), dated AS (
+      SELECT x.*, st.id AS story_id, (anchor_at AT TIME ZONE ${BEIJING_TIMEZONE})::date AS day
+      FROM facts_or_items x LEFT JOIN facts f ON f.id = x.fact_id
+      LEFT JOIN stories st ON st.id = f.story_id AND st.merged_into IS NULL
+    ), story_batches AS (
+      SELECT story_id, day, min(batch) AS batch
+      FROM dated WHERE story_id IS NOT NULL GROUP BY story_id, day HAVING count(DISTINCT batch) = 1
+    ), keyed AS (
+      SELECT d.*, CASE
+        WHEN d.coverage_key IS NOT NULL THEN 't' || d.coverage_key
+        WHEN coalesce(d.batch, b.batch) IS NOT NULL THEN 't' || coalesce(d.batch, b.batch) || ':' || d.day
+        WHEN d.story_id IS NOT NULL THEN 's' || d.story_id || ':' || d.day
+        WHEN d.fact_id IS NOT NULL THEN 'f' || d.fact_id ELSE 'a' || d.single_id
+      END AS event_key, coalesce(split_part(d.coverage_key, ':', 1), d.batch, b.batch) AS event_batch
+      FROM dated d LEFT JOIN story_batches b ON b.story_id = d.story_id AND b.day = d.day
+    )
+    SELECT CASE WHEN count(*) OVER (PARTITION BY event_key) = 1
+          THEN CASE WHEN fact_id IS NOT NULL THEN 'f' || fact_id ELSE 'a' || single_id END
+          ELSE event_key END AS group_key, CASE WHEN coverage_key IS NOT NULL THEN latest_at ELSE anchor_at END AS anchor_at, fact_id, items, event_batch
+    FROM keyed`;
+  const grouped = new Map<string, GroupRow>();
+  for (const row of rows) {
+    const anchor = row.anchor_at.getTime();
+    const current = grouped.get(row.group_key);
+    if (current) {
+      current.anchor = current.gk.startsWith("t") && ["nsw-ldes-9", "de-grid-12400"].includes(coverageBatchKey(current.batch) ?? "") ? Math.max(current.anchor, anchor) : Math.min(current.anchor, anchor);
+      if (row.fact_id !== null) current.facts.push(row.fact_id);
+      current.itemIds.push(...row.items);
+    } else {
+      grouped.set(row.group_key, { gk: row.group_key, anchor, facts: row.fact_id === null ? [] : [row.fact_id], itemIds: row.items, batch: row.event_batch });
+    }
+  }
+  return [...grouped.values()].sort((a, b) => b.anchor - a.anchor || (a.gk < b.gk ? 1 : a.gk > b.gk ? -1 : 0));
 }
 
 /** Counts requested Beijing days over anchors already sorted newest first. */
@@ -99,67 +136,104 @@ export async function loadTimeline(q: TimelineQuery): Promise<Omit<TimelineRespo
   // A given clock (tests, replays) reads afresh.
   const grouped = q.now ? await queryGroupedAnchors(q, now) : await groupedAnchors(q);
   const start = after ? grouped.findIndex((g) => g.anchor < after!.a || (g.anchor === after!.a && g.gk < after!.g)) : 0;
-  const groups: GroupRow[] = (start < 0 ? [] : grouped.slice(start, start + limit + 1)).map((g) => ({ gk: g.gk, anchor_at: new Date(g.anchor) }));
-
+  const groups = start < 0 ? [] : grouped.slice(start, start + limit + 1);
   const page = groups.slice(0, limit);
   const hasMore = groups.length > limit;
+  const factIds = [...new Set(page.flatMap((g) => g.facts))];
+  const itemIds = [...new Set(page.flatMap((g) => g.itemIds))];
 
-  const factIds = page.filter((g) => g.gk.startsWith("f")).map((g) => Number(g.gk.slice(1)));
-
-  // Read only ranking fields for the whole group; bodies, media and translations are hydrated for this page's representatives.
-  type Member = RepresentativeRow & Pick<ItemRow, "id"> & { fact_id: number };
+  type Member = RepresentativeRow & {
+    id: string;
+    fact_id: number | null;
+    fact_public_id: string | null;
+    story_title: string | null;
+    title: string;
+    coverage_text: string;
+    source_id: string;
+    source_name: string;
+    project: unknown;
+  };
   const [members, pool] = await Promise.all([
-    factIds.length
-      ? sql<Member[]>`
-        SELECT p.fact_id, p.article_id AS id, p.body_mode, p.score, p.timeline_at, ${REPRESENTATIVE_COLUMNS}
-        FROM publications p JOIN sources s ON s.id = p.source_id LEFT JOIN facts f ON f.id = p.fact_id
-        WHERE p.fact_id IN ${sql(factIds)}
-          AND ${selectedCondition(now)} AND ${ownFactEvidenceCondition()} AND ${foldableSelectionCondition()} ${filterSql(q)}`
-      : Promise.resolve([] as Member[]),
-    groupPool(q, now, factIds),
+    itemIds.length ? sql<Member[]>`
+      SELECT p.article_id AS id, p.fact_id, f.public_id AS fact_public_id, st.title AS story_title,
+        p.title, ${BATCH_TEXT} AS coverage_text, p.body_mode, p.score, p.timeline_at,
+        p.source_id, s.name AS source_name, ${projectLeadColumn()} AS project, ${REPRESENTATIVE_COLUMNS}
+      FROM publications p JOIN sources s ON s.id = p.source_id LEFT JOIN facts f ON f.id = p.fact_id
+      LEFT JOIN stories st ON st.id = f.story_id AND st.merged_into IS NULL
+      WHERE p.article_id IN ${sql(itemIds)} AND ${selectedCondition(now)} ${filterSql(q)}` : [],
+    factIds.length ? sql<{ fact_id: number; article_id: string; source_id: string; source_name: string; title: string; coverage_text: string; project: unknown }[]>`
+      SELECT fa.fact_id, p.article_id, p.source_id, s.name AS source_name, p.title, ${BATCH_TEXT} AS coverage_text, ${projectLeadColumn()} AS project
+      FROM fact_articles fa JOIN publications p ON p.article_id = fa.article_id JOIN sources s ON s.id = p.source_id
+      WHERE fa.fact_id IN ${sql(factIds)} AND ${evidenceCondition()} AND ${listedCondition(now)} ${filterSql(q)}
+      ORDER BY p.timeline_at, p.article_id` : [],
   ]);
-  const factInfo = new Map(
-    factIds.length ? (await sql<{ id: number; public_id: string }[]>`SELECT id, public_id FROM facts WHERE id IN ${sql(factIds)}`).map((f) => [f.id, f]) : [],
-  );
+  const byItem = new Map(members.map((m) => [m.id, m]));
+  const byFact = Map.groupBy(pool, (report) => report.fact_id);
 
-  const planned: Array<{ key: string; anchorAt: string; id: string; group: GroupInfo | null }> = [];
-  for (const g of page) {
-    if (g.gk.startsWith("a")) {
-      planned.push({ key: g.gk, anchorAt: g.anchor_at.toISOString(), id: g.gk.slice(1), group: null });
-      continue;
-    }
-    const factId = Number(g.gk.slice(1));
-    const candidates = members.filter((m) => m.fact_id === factId);
-    if (!candidates.length) continue;
-    const rep = pickRepresentative(candidates);
-    const reports = pool.filter((r) => r.fact_id === factId);
-    const repSource = reports.find((r) => r.article_id === rep.id)?.source_id;
-    const factPublicId = factInfo.get(factId)?.public_id ?? null;
-    const group: GroupInfo | null = factPublicId ? {
-      factId: factPublicId,
-      additionalSourceCount: new Set(reports.filter((r) => r.source_id !== repSource).map((r) => r.source_id)).size,
-      reportCount: new Set(reports.map((r) => r.article_id)).size,
-      memberIds: [...new Set(candidates.map((m) => m.id))],
+  const planned = page.flatMap((g) => {
+    const candidates = g.itemIds.flatMap((id) => byItem.get(id) ?? []);
+    if (!candidates.length) return [];
+    const clustered = g.gk.startsWith("s") || g.gk.startsWith("t");
+    // Portfolio-level reporting goes first when a batch has both an overview and project-by-project coverage.
+    const portfolio = /共计|总计|合计|总规模|[0-9]+\s*个(中标|项目)|\b(total|combined|across)\b/i;
+    const batchRule = TENDER_COVERAGE.find((rule) => rule.key === g.batch);
+    const overviewPattern = batchRule?.overviewHeadline;
+    const namedOverview = overviewPattern ? candidates.filter((m) => overviewPattern.test(m.title)) : [];
+    const overallHeadlines = g.batch ? candidates.filter((m) => portfolio.test(m.title)) : [];
+    const overallCopy = g.batch ? candidates.filter((m) => portfolio.test(m.coverage_text)) : [];
+    const representativeScope = [namedOverview, overallHeadlines, overallCopy, candidates].find((list) => list.length)!;
+    const scaleAndTariff = representativeScope.filter(m => /\d\s*(?:MW|GW|MWh|GWh)/i.test(m.coverage_text) && /电价|出清价|tariff|clearing price/i.test(m.coverage_text));
+    const rep = pickRepresentative(scaleAndTariff.length ? scaleAndTariff : representativeScope);
+    const reports = g.facts.flatMap((id) => byFact.get(id) ?? []);
+    const memberIds = candidates.map((m) => m.id);
+    const inlineCoverage = (clustered && candidates.length > 1) || (g.batch !== null && reports.length > 1);
+    const group: GroupInfo | null = !inlineCoverage && g.facts.length && rep.fact_public_id && reports.length > 1 ? {
+      factId: rep.fact_public_id,
+      additionalSourceCount: new Set(reports.filter((r) => r.source_id !== rep.source_id).map((r) => r.source_id)).size,
+      reportCount: reports.length,
+      memberIds,
     } : null;
-    const showGroup = !!group && group.reportCount > 1;
-    planned.push({ key: factPublicId ? `f:${factPublicId}` : `a${rep.id}`, anchorAt: g.anchor_at.toISOString(), id: rep.id, group: showGroup ? group : null });
-  }
+    const coverageRows = new Map<string, CoverageReport>();
+    if (inlineCoverage) {
+      const addReport = (id: string, report: Pick<Member, "title" | "source_id" | "source_name" | "project" | "coverage_text">) => {
+        if (id === rep.id || coverageRows.has(id)) return;
+        const crossRound = batchRule?.crossRound;
+        coverageRows.set(id, {
+          id,
+          title: formatPowerCapacity(report.title),
+          source: { id: report.source_id, name: publicSourceName(report.source_name) },
+          project: parseProjectLead(report.project),
+          ...(crossRound?.matches.test(report.coverage_text) && { scope: crossRound.label }),
+        });
+      };
+      for (const candidate of candidates) addReport(candidate.id, candidate);
+      for (const report of reports) addReport(report.article_id, report);
+    }
+    const coverage = inlineCoverage ? {
+      title: formatPowerCapacity(g.batch ? rep.title : rep.story_title ?? rep.title),
+      memberIds,
+      sources: [...new Set([...candidates.map((m) => m.source_name), ...reports.map((r) => r.source_name)].map(publicSourceName))],
+      reports: [...coverageRows.values()],
+    } : null;
+    const key = !clustered && g.facts.length && rep.fact_public_id ? 'f:' + rep.fact_public_id : g.gk;
+    return [{ key, anchorAt: new Date(g.anchor).toISOString(), id: rep.id, group, coverage }];
+  });
 
   // Recheck scope when hydrating: a withdrawal may commit after the narrow representative read.
   const rows = new Map(planned.length ? (await sql<ItemRow[]>`
     SELECT ${ITEM_COLUMNS} ${ITEM_FROM} WHERE p.article_id IN ${sql(planned.map((p) => p.id))}
       AND ${selectedCondition(now)} ${filterSql(q)}`).map((row) => [row.id, row]) : []);
-  const cards: TimelineCard[] = planned.flatMap(({ id, key, anchorAt, group }) => {
+  const cards: TimelineCard[] = planned.flatMap(({ id, key, anchorAt, group, coverage }) => {
     const row = rows.get(id);
     if (!row) return [];
-    return [{ key, anchorAt, item: toFeedItemSummary(row), group }];
+    return [{ key, anchorAt, item: toFeedItemSummary(row), group, ...(coverage ? { coverage } : {}) }];
   });
 
   // Day header counts for the days on this page, over the full grouped set.
-  const days = new Set(page.map((g) => beijingDate(g.anchor_at)));
+  const days = new Set(page.map((g) => beijingDate(g.anchor)));
   const dayCounts = countTimelineDays(grouped, days);
 
   const last = page[page.length - 1];
-  const nextCursor = hasMore && last ? encodeCursor("tl2", { a: last.anchor_at.getTime(), g: last.gk, b: bind }) : null;
-  return { filters: { channel: q.channel, category: q.category, tag: q.tag, region: q.region ?? null }, cards, nextCursor, dayCounts };
+  const nextCursor = hasMore && last ? encodeCursor("tl2", { a: last.anchor, g: last.gk, b: bind }) : null;
+  return { filters: { channel: q.channel, category: q.category, tag: q.tag, region: q.region ?? null, tech: q.tech ?? null, role: q.role ?? null }, cards, nextCursor, dayCounts };
 }

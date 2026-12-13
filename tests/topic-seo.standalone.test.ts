@@ -74,8 +74,8 @@ test("normalizeTags accepts regional tags, normalizes aliases without conflating
   assert.deepEqual(normalizeTags(["项目进展", "Texas", "并网"]), ["项目进展", "美国", "并网"]);
   assert.deepEqual(normalizeTags(["招标采购", "沙特", "UAE"]), ["招标采购", "中东"]);
   assert.deepEqual(normalizeTags(["项目进展", "澳洲", "光储"]), ["项目进展", "澳大利亚", "光储"]);
-  // North America / Canada / Global are not guessed into US or another region.
-  assert.deepEqual(normalizeTags(["政策监管", "北美", "Canada", "全球"]), ["政策监管"]);
+  // North America is a canonical region, while Canada/Global must not be guessed into US.
+  assert.deepEqual(normalizeTags(["政策监管", "北美", "Canada", "全球"]), ["政策监管", "北美"]);
   // Cross-border tags survive alongside the category tag even when > 6 tags are supplied.
   assert.deepEqual(
     normalizeTags(["项目进展", "并网", "光储", "独立储能", "系统集成", "电芯", "英国", "欧洲"]),

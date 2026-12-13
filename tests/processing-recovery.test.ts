@@ -33,8 +33,8 @@ const provider = await stub(async (_hit, request) => {
   }
   const content = step === "prefilter" ? { label: original ? "BLOCK" : "PASS", reason: "local fixture" }
     : step === "score" ? { attentionScore: SELECTING_SCORE }
-    : step === "structure" ? { category: "ai-models", tags: [], subjects: [], fact: null }
-    : { itemType: "model_release", authorRole: "principal", tags: ["模型发布"], editorialJudgment: "模型能力提升", titleZh: `新判断 ${T}`, summaryZh: "模型发布并提供评测和价格。" };
+    : step === "structure" ? { category: "tech", tags: [], subjects: [], fact: null }
+    : { itemType: "product_tech", authorRole: "principal", editorialJudgment: "公布新系统的应用条件", titleZh: `新判断 ${T}`, summaryZh: "电池储能系统发布并公开测试结果和价格。" };
   return { choices: [{ message: { content: JSON.stringify(content) } }] };
 });
 pointModels(provider.url);
@@ -121,7 +121,7 @@ test("a manual re-evaluation survives extraction, a lost job, and receipt releas
   await queueProcessing(id, { step: "analyze" });
   await queuedMinuteAgo();
   const [afterBody] = await boss.fetch(QUEUES.analyze);
-  assert.deepEqual(afterBody!.data, { articleId: id, attemptTag });
+  assert.deepEqual(afterBody!.data, { articleId: id, revision: 1, attemptTag });
   await boss.complete(QUEUES.analyze, afterBody!.id);
   await sql`UPDATE articles SET processing_state='failed' WHERE id=${id}`;
   const [r] = await sql<{ id: number }[]>`INSERT INTO receipts (logical_key,service,purpose,subject,status)
@@ -129,7 +129,7 @@ test("a manual re-evaluation survives extraction, a lost job, and receipt releas
   await releaseReceipt(r!.id, { billed: false, note: "verified" }, "test");
   await queuedMinuteAgo();
   const [afterRelease] = await boss.fetch(QUEUES.analyze);
-  assert.deepEqual(afterRelease!.data, { articleId: id, attemptTag });
+  assert.deepEqual(afterRelease!.data, { articleId: id, revision: 1, attemptTag });
   await boss.complete(QUEUES.analyze, afterRelease!.id);
 });
 
@@ -167,8 +167,19 @@ test("a temporary provider failure resumes the manual evaluation instead of rein
   await wakeAnalysis();
   await waitFor(async () => (await sql`SELECT state FROM pgboss.job WHERE id=${result!.jobId}`)[0]?.state === "completed");
   assert.equal((await sql`SELECT processing_attempts FROM articles WHERE id=${id}`)[0]!.processing_attempts, 1);
-  await sql`UPDATE articles SET processing_retry_at=now()-interval '1 minute',created_at=now()-interval '10 minutes' WHERE id=${id}`;
-  await sweepUnprocessed();
+  const [retry] = await sql<{ id: string; start_after: Date; processing_retry_at: Date }[]>`
+    SELECT j.id, j.start_after, a.processing_retry_at
+    FROM pgboss.job j JOIN articles a ON a.id = j.data->>'articleId'
+    WHERE a.id = ${id} AND j.name = ${QUEUES.analyze} AND j.state = 'created'`;
+  assert.ok(retry, "a provider error schedules its own continuation");
+  assert.equal(retry.start_after.getTime(), retry.processing_retry_at.getTime());
+  assert.ok(retry.start_after.getTime() > Date.now(), "the follow-up is not eligible early");
+  assert.deepEqual(await sweepUnprocessed(), { enqueued: 0 }, "recovery does not queue a second copy");
+  const elapsed = new Date(Date.now() - 60_000);
+  await sql.begin(async tx => {
+    await tx`UPDATE pgboss.job SET start_after = ${elapsed}, data = jsonb_set(data, '{retryAt}', to_jsonb(${elapsed.toISOString()}::text)) WHERE id = ${retry.id}`;
+    await tx`UPDATE articles SET processing_retry_at = ${elapsed} WHERE id = ${id}`;
+  });
   await wakeAnalysis();
   await waitFor(async () => (await sql`SELECT 1 FROM pgboss.job WHERE name=${QUEUES.analyze} AND data->>'articleId'=${id} AND state<'completed'`).length === 0);
   assert.equal((await sql`SELECT processing_state FROM articles WHERE id=${id}`)[0]!.processing_state, "analyzed");

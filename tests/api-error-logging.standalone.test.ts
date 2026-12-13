@@ -10,17 +10,10 @@ test("API startup is quiet and an unexpected error retains the request, stack an
   const script = `
     import assert from "node:assert/strict";
     import { buildApp } from ${JSON.stringify(new URL("../apps/api/src/app.ts", import.meta.url).href)};
-    import { installModules } from "@aihot/backend/modules";
-    import { mcpToolName } from "@aihot/contracts/mcp";
-    import { z } from "zod";
     import { Readable } from "node:stream";
     import { publicHandler } from ${JSON.stringify(new URL("../apps/api/src/routes/v1.ts", import.meta.url).href)};
     import { siteHandler } from ${JSON.stringify(new URL("../apps/api/src/routes/site.ts", import.meta.url).href)};
     import { SearchBusyError } from "@aihot/backend/publication/pool";
-    installModules([{ name: "logging-test", agent: { abilities: [{
-      path: "/log-check", title: "log check", ask: "log check", answer: async () => "", etagPrefix: "log", cacheControl: "no-store",
-      mcp: { tool: "log_check", use: "for tests", description: "log check", input: z.strictObject({}), run: async () => { throw new Error("mcp upstream failure"); } },
-    }] } }]);
     const app = await buildApp();
     app.get("/api/log-check", async () => { throw new DOMException("upstream timed out", "TimeoutError"); });
     app.get("/api/logged", async (req, reply) => {
@@ -51,14 +44,6 @@ test("API startup is quiet and an unexpected error retains the request, stack an
       assert.equal(busy.json().code, "temporarily_unavailable");
       assert.equal(busy.json().reason, undefined);
     }
-    const mcp = await app.inject({ method: "POST", url: "/api/mcp?aihot_actor=private-actor", headers: {
-      host: "localhost", "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": mcpToolName("log_check"),
-    }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: mcpToolName("log_check"), arguments: {},
-      _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} },
-    } } });
-    assert.equal(mcp.statusCode, 200, mcp.body);
-    assert.ok(mcp.body.includes("internal_error"), mcp.body);
-    assert.ok(!mcp.body.includes("mcp upstream failure"));
     await app.inject({ url: "/api/stream?token=private-stream" }).catch(() => {});
     await app.close();
   `;
@@ -84,14 +69,6 @@ test("API startup is quiet and an unexpected error retains the request, stack an
   assert.equal(records.find((record) => record.path === "/api/logged")?.msg, "upstream failed");
   assert.equal(records.filter((record) => record.path === "/api/unlogged").length, 1);
   assert.equal(records.find((record) => record.path === "/api/unlogged")?.status, 503);
-  const mcpError = records.find((record) => record.msg === "mcp tool failed");
-  assert.ok(mcpError);
-  assert.equal(mcpError.path, "/api/mcp");
-  assert.equal(mcpError.method, "POST");
-  assert.ok(mcpError.reqId);
-  assert.equal(mcpError.err.type, "Error");
-  assert.equal(mcpError.err.message, "mcp upstream failure");
-  assert.match(mcpError.err.stack, /\s+at /);
   const streamError = records.find((record) => record.path === "/api/stream" && record.err);
   assert.ok(streamError);
   assert.equal(streamError.err.type, "Error");

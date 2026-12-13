@@ -15,7 +15,7 @@ import { clipWecomMarkdown, wecomMarkdown } from "@aihot/backend/notify/wecom";
 import { publishArticle } from "@aihot/backend/publication/publish";
 import { dailyUrl, itemUrl, withUtmSource } from "@aihot/backend/publication/links";
 import { beijingAt } from "@aihot/contracts/time";
-import { EDITION_TIMES } from "@aihot/site";
+import { EDITION_TIMES, ITEM_COPY } from "@aihot/site";
 import { tag } from "./setup.ts";
 
 const T = tag();
@@ -201,7 +201,7 @@ test("a live selected item is pushed to WeCom as markdown", async () => {
   const body = posted[0]!.body as { msgtype: string; markdown: { content: string } };
   assert.equal(body.msgtype, "markdown");
   assert.match(body.markdown.content, /\*\*标题\d+-/);
-  assert.match(body.markdown.content, /推荐理由/);
+  assert.ok(body.markdown.content.includes(ITEM_COPY.reasonLabel));
   assert.match(body.markdown.content, /项目进展/);
   assert.ok(body.markdown.content.includes(itemUrl(id)));
   config.wecomContentPushEnabled = false;
@@ -322,6 +322,30 @@ test("WeCom daily digest is gated by WECOM_DAILY_DIGEST_ENABLED, deduplicated pe
 
     // Quiet day is skipped without pushing empty message.
     assert.deepEqual(await pushDailyDigest(quietDate, new Date(atEdition.getTime() + 86400_000)), { status: "skipped", reason: "quiet day" });
+    assert.equal(posted.length, 0);
+
+    // An operator confirmed that the first push is missing. Recovery re-reads the issue.
+    const [stored] = await sql<{ id: number }[]>`
+      UPDATE deliveries SET status = 'failed' WHERE target_key = ${WECOM} AND dedupe_key = ${dailyDigestDedupeKey(date)} RETURNING id`;
+    const [issue] = await sql`SELECT id, revision, content FROM reports WHERE kind = 'daily' AND key = ${date}`;
+    await sql`INSERT INTO report_revisions (report_id, revision, content, generated_at, reason)
+      VALUES (${issue!.id}, ${issue!.revision}, ${sql.json(issue!.content)}, ${generatedAt}, 'test correction')`;
+    const corrected = {
+      sections: [{ label: "勘误", items: [{ itemId: null, title: "批准规模更正为 12 个项目", summary: "来源修正。", sourceName: "Ofgem", sourceUrl: "https://www.ofgem.gov.uk/revised" }] }],
+    };
+    await sql`UPDATE reports SET revision = revision + 1, generated_at = generated_at + interval '2 minutes',
+      content = ${sql.json(corrected)} WHERE id = ${issue!.id}`;
+    await sql`UPDATE notify_targets SET enabled_at = ${new Date(generatedAt.getTime() + 60_000)} WHERE key = ${WECOM}`;
+    await assert.rejects(resendDelivery(stored!.id), /不再符合推送条件/, "a revision does not backfill a group enabled after initial release");
+    await sql`UPDATE notify_targets SET enabled_at = ${new Date(generatedAt.getTime() - 60_000)} WHERE key = ${WECOM}`;
+    assert.deepEqual(await resendDelivery(stored!.id), { status: "sent" });
+    const correctedMessage = (posted.at(-1)!.body as { markdown: { content: string } }).markdown.content;
+    assert.match(correctedMessage, /批准规模更正为 12 个项目/);
+    assert.doesNotMatch(correctedMessage, /首批 16 个入选项目/);
+    posted.length = 0;
+    await sql`UPDATE deliveries SET status = 'unknown' WHERE id = ${stored!.id}`;
+    await sql`UPDATE reports SET content = '{"sections":[]}'::jsonb WHERE id = ${issue!.id}`;
+    await assert.rejects(resendDelivery(stored!.id), /不再符合推送条件/, "recovery cannot send an obsolete body after its public contents disappear");
     assert.equal(posted.length, 0);
   } finally {
     config.wecomDailyDigestEnabled = false;

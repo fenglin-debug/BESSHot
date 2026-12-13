@@ -514,7 +514,6 @@ test("public web loaders use loadOr404, meta titles use titled/pageMeta, and tou
     "apps/web/app/features/item/page.server.ts", // optional followups probe (.catch(() => null))
     "apps/web/app/routes/about.tsx", // optional contact/stats probes
     "apps/web/app/routes/admin-login.tsx", // login options probe
-    "apps/web/app/routes/agent.tsx", // optional health badge probe
   ]);
   const bareApiGet = [...sources("apps/web/app", /\.tsx?$/), ...moduleWeb(/\.tsx?$/)]
     .filter(({ file, text }) => !apiGetAllowed.has(file) && /\bapiGet\s*(?:<[^>]+>)?\s*\(/.test(stripComments(text)))

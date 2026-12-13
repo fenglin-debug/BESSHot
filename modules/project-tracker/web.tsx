@@ -1,6 +1,7 @@
-// Web sockets for project-tracker: desktop sidebar, phone tab bar, /more tools, and /agent docs.
+// Web sockets for project-tracker: desktop sidebar, phone tab bar, /more tools.
 import type { SVGProps } from "react";
 import { defineWebModule } from "@aihot/web/modules";
+import { TrackProjectButton } from "./web/personal-projects.tsx";
 import { L } from "@aihot/web/lib/i18n";
 
 function IconTracker({ size = 18, ...rest }: SVGProps<SVGSVGElement> & { size?: number }) {
@@ -51,5 +52,5 @@ export default defineWebModule({
       icon: <IconTracker size={20} />,
     },
   ],
-  agent: () => import("./web/agent-part.tsx"),
+  projectLead: TrackProjectButton,
 });

@@ -28,7 +28,7 @@ export interface ProblemDetails {
   retryAfter?: number;
 }
 
-/** CORS for /api/v1/* and /openapi-v1.json. */
+/** CORS for /api/v1/*. */
 export const PUBLIC_API_CORS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
@@ -46,7 +46,7 @@ export const PUBLIC_API_CORS: Record<string, string> = {
   "Access-Control-Max-Age": "86400",
 };
 
-/** MCP and the v1 OpenAPI carry one public version, the site's (site/site.ts); it only goes up. */
+/** The public API carries the site's version (site/site.ts); it only goes up. */
 export const PUBLIC_INTERFACE_VERSION = SITE.interfaceVersion;
 
 export const NO_STORE = "no-store";
@@ -94,10 +94,11 @@ export interface RedirectRule {
 
 /** Redirects. Locations are always relative, so they stay right behind any proxy. */
 const ENGINE_REDIRECTS: RedirectRule[] = [
+  { match: "regex", path: "^/(?:en/)?agent/*$", status: 301, location: "/" },
   {
     match: "regex",
     readerPage: true,
-    path: "^/(all|about|agent|changelog|feedback|starred|more|privacy|terms)/+$",
+    path: "^/(all|about|changelog|feedback|starred|more|privacy|terms)/+$",
     status: 301,
     location: "/$1",
     keepQuery: true,
@@ -222,19 +223,6 @@ function pastedPage(pathname: string): string | null {
   return /(?:^|\/)\.{1,2}(?:\/|$)/.test(path) || /[^\x21-\x7e]/.test(location) ? null : location;
 }
 
-/** OAuth discovery probes from MCP clients: a cheap 404, never a rendered page. */
-export const OAUTH_PROBE_PATHS = [
-  "/.well-known/oauth-protected-resource",
-  "/.well-known/oauth-protected-resource/api/mcp",
-  "/.well-known/oauth-authorization-server",
-  "/.well-known/oauth-authorization-server/api/mcp",
-  "/.well-known/openid-configuration",
-  "/.well-known/openid-configuration/api/mcp",
-  "/api/mcp/.well-known/oauth-protected-resource",
-  "/api/mcp/.well-known/oauth-authorization-server",
-  "/api/mcp/.well-known/openid-configuration",
-];
-
 /** Root addresses of the about page's contact codes that were linked from outside (ABOUT.maker), served by routes/static.ts. */
 export const CONTACT_ALIASES = (["wechat", "feishu"] as const).flatMap((slot) => {
   const file = ABOUT.maker?.[slot]?.alias;
@@ -254,8 +242,7 @@ const ENGINE_API_PATHS: RegExp[] = [
   // The English edition's feeds (publication/feeds.ts), on a site that has one.
   ...(ENGLISH ? [/^\/en\/feed(\.xml|\/.*)?$/] : []),
   /^\/(rss|rss\.xml|atom\.xml)$/,
-  /^\/openapi-v1\.json$/,
-  /^\/(llms\.txt|robots\.txt|sitemap\.xml|manifest\.webmanifest)$/,
+  /^\/(robots\.txt|sitemap\.xml|manifest\.webmanifest)$/,
   /^\/sitemaps\//,
   /^\/\.well-known\//,
   new RegExp(`^\\/(${STANDARD_ROOT_ICONS.map(literal).join("|")})$`),

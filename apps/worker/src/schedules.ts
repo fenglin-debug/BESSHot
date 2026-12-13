@@ -3,7 +3,7 @@
 import { collectionEnabled, config } from "@aihot/backend/config";
 import { BEIJING_TIMEZONE } from "@aihot/contracts/time";
 import type { PgBoss } from "pg-boss";
-import { ensureQueue, recordRun } from "@aihot/backend/jobs/queue";
+import { ensureQueue, recordRun, RunFailure } from "@aihot/backend/jobs/queue";
 import { serverModules, type Scheduled } from "@aihot/backend/modules";
 import { sweepUnprocessed } from "@aihot/backend/jobs/content";
 import { translatePending } from "@aihot/backend/editorial/translate";
@@ -36,9 +36,12 @@ const ENGINE_SCHEDULES: Scheduled[] = [
   { name: "hot.rank", cron: "*/5 * * * *", run: () => computeHotRanking() },
   { name: "hot.snapshot", cron: "2 * * * *", run: () => snapshotHeat() },
   { name: "stories.links", cron: "12 * * * *", run: linkRelatedStories },
-  // Every issue that is due and not written yet, each from its edition time (site/site.ts EDITION_TIMES)
-  // at the next half hour; a missed or failed one at the next run.
-  { name: "reports.compose", cron: "0,30 * * * *", missed: "once", run: () => composeDueReports() },
+  // Probe every missing issue; input gaps stay visible without failing the job.
+  { name: "reports.compose", cron: "0,30 * * * *", missed: "once", run: async () => {
+    const result = await composeDueReports();
+    if (result.failed.length) throw new RunFailure(`reports: ${result.failed.join(", ")} failed`, result);
+    return result;
+  } },
   // Decoupled WeCom daily report digest: never runs inside report publication transactions; gated by WECOM_DAILY_DIGEST_ENABLED.
   { name: "notify.daily-digest", cron: "5,35 * * * *", run: () => pushDueDailyDigest(), when: () => config.wecomDailyDigestEnabled },
   // The deletions the privacy notice promises, once their retention periods are over.
@@ -56,7 +59,7 @@ const ENGINE_SCHEDULES: Scheduled[] = [
   { name: "ops.digest", cron: "0 9 * * *", missed: "once", run: () => sendDigest() },
   // Feedback that did not reach the internal Feishu chat when it was sent (off with FEISHU_INTERNAL_ENABLED).
   { name: "feedback.forward", cron: "*/10 * * * *", run: () => forwardPendingFeedback() },
-  { name: "ops.backup", cron: "10 4 * * *", missed: "once", run: () => runBackup(), when: backupScheduled },
+  { name: "ops.backup", cron: "10 4 * * *", missed: "once", run: (signal) => runBackup(undefined, { signal }), when: backupScheduled },
   { name: "reports.source-health", cron: "0 9 * * 1", missed: "once", run: () => sourceHealthWeekly() },
   { name: "sources.schedule", cron: "* * * * *", run: () => scheduleDueSources(), when: collectionEnabled },
   { name: "sources.adapt-intervals", cron: "20 4 * * *", missed: "once", run: adaptIntervals, when: collectionEnabled },
@@ -75,7 +78,7 @@ export async function registerSchedules(boss: PgBoss) {
     await ensureQueue(queue, { policy: "singleton", retryLimit: 1, expireInSeconds: 3600 });
     await boss.schedule(queue, s.cron, {}, { tz: BEIJING_TIMEZONE, missed: s.missed ?? "skip" });
     // Schedules fire at minute boundaries; a 15 s pickup keeps them on time with a third of the polling.
-    await boss.work(queue, { pollingIntervalSeconds: 15 }, async () => recordRun(s.name, s.run));
+    await boss.work(queue, { pollingIntervalSeconds: 15 }, async ([job]) => recordRun(s.name, () => s.run(job?.signal)));
   }
   // Retired or disabled timers must leave no queued work behind, including queues an earlier release
   // already unscheduled. pg-boss deletes the queue's jobs and schedules; job_runs retains its audit.

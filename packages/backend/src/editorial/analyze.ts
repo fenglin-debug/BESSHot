@@ -1,3 +1,7 @@
+import { professionalComment } from "@aihot/industry/insights";
+import { COUNTRIES, normalizeCountry } from "@aihot/industry/countries";
+import { groundProjectLead, ProjectExtractionSchema } from "./project-lead.ts";
+import { FACET_TAGS } from "@aihot/industry/taxonomy";
 import { describePublicationTime } from "../sources/dates.ts";
 // analyzeArticle: the judging and writing steps, each with its own prompt from the industry pack
 // (industry/prompts/):
@@ -22,7 +26,7 @@ import { chatJson, MODELS, type ContentPart } from "../providers/llm.ts";
 import { completeReceipt, failedReceiptId, failureKind, providerContentRefused } from "../providers/receipts.ts";
 import { collapseWhitespace } from "../lib/text.ts";
 import { modelFor, modelRoute, modelSupportsVision } from "./models.ts";
-import { buildMaterial, firstImagePart, loadAnalyzeInput, loadArticleImageParts, type AnalyzeInputArticle } from "./input.ts";
+import { buildMaterial, firstImagePart, loadAnalyzeInput, loadArticleImageParts, type AnalyzeInputArticle, type ExpectedAnalysis } from "./input.ts";
 import { pageFetchable } from "../content/extract.ts";
 import { syncArticleEventCopyTx } from "../events/copy.ts";
 import { shutdownSignal } from "../lib/shutdown.ts";
@@ -136,16 +140,16 @@ const FactSchema = z
 export const StructureSchema = z.object({
   scope: z.enum(["single", "composite", "unknown"]).catch("unknown"),
   category: z.enum(CATEGORY_KEYS).nullable().catch(null),
+  country: z.string().nullable().optional(),
   tags: z.array(z.string()).max(12).catch([]),
   subjects: z.array(z.string()).max(6).catch([]),
   fact: FactSchema,
+  project: ProjectExtractionSchema.optional(),
 });
 
 const UnderstandSchema = z.object({
   itemType: z.enum(ITEM_TYPES),
   authorRole: z.enum(["principal", "observer", "relayer"]).catch("relayer"),
-  // The understanding prompt asks for tags; the public ones come from the structure step.
-  tags: z.array(z.string()).max(12).catch([]),
   editorialJudgment: z.string().max(400).catch(""),
   titleZh: z.string().trim().min(1).max(200),
   summaryZh: z.string().trim().min(1).max(4000),
@@ -161,8 +165,9 @@ export const STRUCTURE_SYSTEM = promptText("structure", {
   categoryGuide: CATEGORY_GUIDE,
   categoryTags: CATEGORY_TAGS.join("、"),
   topicTags: TOPIC_TAGS.join("、"),
-  regionTags: REGION_TAGS.join("、"),
+  regionTags: COUNTRIES.join("、"),
   entityTags: ENTITY_TAGS.join("、"),
+  facetTags: FACET_TAGS.join("、"),
   entities: Object.entries(ENTITIES).map(([id, e]) => `${id}（${e.aliases.slice(0, 3).join("/")}）`).join("，"),
 });
 
@@ -188,9 +193,10 @@ export function normalizeStructure(data: z.infer<typeof StructureSchema>, a: Ana
     }).slice(0, 4),
   };
   return {
-    category: data.category, tags: normalizeTags(data.tags),
+    category: data.category, country: normalizeCountry(data.country), tags: normalizeTags(data.tags).filter((tag) => !(REGION_TAGS as readonly string[]).includes(tag) && !normalizeCountry(tag)),
     subjects: [...new Set(data.subjects.map((s) => s.trim().toLowerCase()).filter((s) => s in ENTITIES))],
     scope, fact,
+    project: scope === "single" ? groundProjectLead(data.project ?? null, grounded) : null,
   };
 }
 
@@ -224,7 +230,7 @@ export function waitsForPage(a: AnalyzeInputArticle): boolean {
   return a.bodyStatus === "pending" && !a.bodyText && !a.xPost && pageFetchable(a.url, a.source.kind);
 }
 
-type StepOpts = { attemptTag?: string; scoreModel?: string };
+type StepOpts = { attemptTag?: string; scoreModel?: string; expected?: ExpectedAnalysis };
 type ReceiptObserver = (receiptId: number) => void;
 
 /** A stopping worker finishes the stage it is in, never starts the next. */
@@ -329,7 +335,7 @@ export async function runStructure(a: AnalyzeInputArticle, opts: StepOpts = {}):
     user: buildMaterial(a),
     schema: StructureSchema,
     temperature: 0.2,
-    maxTokens: 1200,
+    maxTokens: 1800,
     attemptTag: tagged(opts.attemptTag, "structure"),
   });
   return { ...normalizeStructure(res.data, a), model: res.model, receiptId: res.receiptId, reused: res.reused };
@@ -366,7 +372,7 @@ export async function runUnderstand(a: AnalyzeInputArticle, opts: StepOpts = {})
   const d = res.data;
   const copy = finalizeCopy(translateInputOf(a), { titleZh: d.titleZh, summaryZh: d.summaryZh });
   return {
-    kind: "understand", model: res.model, titleZh: copy.titleZh, summaryZh: copy.summaryZh, reasonZh: d.editorialJudgment.trim() || null,
+    kind: "understand", model: res.model, titleZh: copy.titleZh, summaryZh: copy.summaryZh, reasonZh: professionalComment({ title: copy.titleZh, summary: copy.summaryZh, reason: d.editorialJudgment }),
     itemType: d.itemType, authorRole: d.authorRole, identityGuard: copy.identityGuard, receiptIds: [res.receiptId], reused: res.reused,
   };
 }
@@ -565,6 +571,7 @@ export function normalizeAnalysis(run: AnalysisRun) {
     reasonZh: run.writing?.reasonZh ?? null,
     scope: run.structure?.scope ?? "unknown",
     fact: run.structure?.fact ?? null,
+    project: run.structure?.project ?? null,
     suppressOriginal: false,
     withdrawn: false,
   };
@@ -585,7 +592,7 @@ export interface AnalyzeResult {
  * is kept for traceability but never overwrites a newer input (stale = true).
  */
 export async function analyzeArticle(articleId: string, opts: StepOpts = {}): Promise<AnalyzeResult | null> {
-  const input = await loadAnalyzeInput(articleId);
+  const input = await loadAnalyzeInput(articleId, opts.expected);
   if (!input) return null;
   // Its page first; extraction queues the analysis again (normally the queue already routed it there).
   if (waitsForPage(input)) return { analysisId: null, stale: false, needsBody: true, output: null, receiptIds: [], reused: true };
@@ -656,13 +663,22 @@ export async function analyzeArticle(articleId: string, opts: StepOpts = {}): Pr
     ...(w ? { writer: w.kind, writerModel: w.model, itemType: w.itemType ?? null, authorRole: w.authorRole ?? null } : {}),
     ...(w?.identityGuard?.outcome === "fallback" ? { identityGuard: w.identityGuard } : {}),
     scope: out.scope, fact: out.fact,
+    ...(run.structure && { country: run.structure.country }),
+    ...(out.project && { project: out.project }),
     ...(out.suppressOriginal ? { suppressOriginal: true } : {}),
     ...(out.withdrawn ? { withdrawn: true } : {}),
     ...(reviewMeta ? { review: reviewMeta } : {}),
   };
   const committed = await sql.begin(async (tx) => {
-    const [current] = await tx<{ revision: number }[]>`SELECT revision FROM articles WHERE id = ${articleId} FOR UPDATE`;
-    const stale = !current || current.revision !== input.revision;
+    const [current] = await tx<{ revision: number; processing_attempt_tag: string | null }[]>`
+      SELECT revision, processing_attempt_tag FROM articles WHERE id = ${articleId} FOR UPDATE`;
+    // Same input revision can be explicitly re-evaluated. A superseded evaluation's
+    // receipts are kept, but a new analysis row would be picked as the current verdict.
+    if (!current || (current.revision === input.revision && opts.expected && current.processing_attempt_tag !== opts.expected.attemptTag)) {
+      for (const id of receiptIds) await completeReceipt(tx, id);
+      return { analysisId: null, stale: true };
+    }
+    const stale = current.revision !== input.revision;
     const [row] = await tx<{ id: number }[]>`
       INSERT INTO analyses (article_id, input_revision, origin, model, prompt_version, receipt_ids, relevance, category, tags,
         subjects, title_zh, summary_zh, reason_zh, score, selected, output)

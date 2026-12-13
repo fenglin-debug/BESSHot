@@ -686,6 +686,313 @@
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false
+    },
+    {
+      "id": "web-nea-cn",
+      "name": "国家能源局（政策与新闻发布）",
+      "kind": "web_list",
+      "config": {
+        "url": "https://www.nea.gov.cn/",
+        "itemSelector": "li:has(> a[href$='/c.html'])",
+        "linkSelector": "a[href$='/c.html']",
+        "titleSelector": "a[href$='/c.html']",
+        "publishedAtRegex": "</a>(?:\\s|&nbsp;|<[^>]+>)*\\(?\\s*(\\d{4}-\\d{2}-\\d{2})",
+        "allowUrlPrefixes": [
+          "https://www.nea.gov.cn/20"
+        ],
+        "detail": {
+          "maxFetches": 8,
+          "publishedAtRegex": "发布时间[：:](?:\\s|&nbsp;|<[^>]+>)*(\\d{4}-\\d{2}-\\d{2})"
+        },
+        "parseMode": "html",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 30,
+      "tags": [
+        "官方",
+        "中国",
+        "政策监管",
+        "P0",
+        "目标权重 1.3"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-cebpubservice-cn",
+      "name": "中国招标投标公共服务平台（储能关键词检索待核实）",
+      "kind": "web_list",
+      "config": {
+        "url": "https://bulletin.cebpubservice.com/",
+        "allowUrlPrefixes": [
+          "https://bulletin.cebpubservice.com/biddingBulletin/",
+          "https://bulletin.cebpubservice.com/resultBulletin/",
+          "https://bulletin.cebpubservice.com/qualifyBulletin/"
+        ],
+        "parseMode": "html",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1_5",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 30,
+      "tags": [
+        "公告平台",
+        "中国",
+        "招标采购",
+        "P0",
+        "目标权重 1.2",
+        "关键词：储能"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false,
+      "enabled": false
+    },
+    {
+      "id": "web-bjx-cn-policy",
+      "name": "北极星储能网（政策）",
+      "kind": "web_list",
+      "config": {
+        "url": "https://chuneng.bjx.com.cn/zc/",
+        "itemSelector": "li:has(> a[href*='news.bjx.com.cn/html/'])",
+        "linkSelector": "a[href*='news.bjx.com.cn/html/']",
+        "titleSelector": "a[href*='news.bjx.com.cn/html/']",
+        "publishedAtRegex": "</a>(?:\\s|&nbsp;|<[^>]+>)*\\(?\\s*(\\d{4}-\\d{2}-\\d{2})",
+        "allowUrlPrefixes": [
+          "https://news.bjx.com.cn/html/"
+        ],
+        "parseMode": "html",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "中国",
+        "政策监管",
+        "P1",
+        "目标权重 1.0"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-bjx-cn-tenders",
+      "name": "北极星储能网（招标）",
+      "kind": "web_list",
+      "config": {
+        "url": "https://chuneng.bjx.com.cn/zb/",
+        "itemSelector": "li:has(> a[href*='news.bjx.com.cn/html/'])",
+        "linkSelector": "a[href*='news.bjx.com.cn/html/']",
+        "titleSelector": "a[href*='news.bjx.com.cn/html/']",
+        "publishedAtRegex": "</a>(?:\\s|&nbsp;|<[^>]+>)*\\(?\\s*(\\d{4}-\\d{2}-\\d{2})",
+        "allowUrlPrefixes": [
+          "https://news.bjx.com.cn/html/"
+        ],
+        "parseMode": "html",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "中国",
+        "招标采购",
+        "P1",
+        "目标权重 1.0"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-bjx-cn-projects",
+      "name": "北极星储能网（项目）",
+      "kind": "web_list",
+      "config": {
+        "url": "https://chuneng.bjx.com.cn/xm/",
+        "itemSelector": "li:has(> a[href*='news.bjx.com.cn/html/'])",
+        "linkSelector": "a[href*='news.bjx.com.cn/html/']",
+        "titleSelector": "a[href*='news.bjx.com.cn/html/']",
+        "publishedAtRegex": "</a>(?:\\s|&nbsp;|<[^>]+>)*\\(?\\s*(\\d{4}-\\d{2}-\\d{2})",
+        "allowUrlPrefixes": [
+          "https://news.bjx.com.cn/html/"
+        ],
+        "parseMode": "html",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "中国",
+        "项目进展",
+        "P1",
+        "目标权重 1.0"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-bjx-cn-tech",
+      "name": "北极星储能网（技术）",
+      "kind": "web_list",
+      "config": {
+        "url": "https://chuneng.bjx.com.cn/cnjs/",
+        "itemSelector": "li:has(> a[href*='news.bjx.com.cn/html/'])",
+        "linkSelector": "a[href*='news.bjx.com.cn/html/']",
+        "titleSelector": "a[href*='news.bjx.com.cn/html/']",
+        "publishedAtRegex": "</a>(?:\\s|&nbsp;|<[^>]+>)*\\(?\\s*(\\d{4}-\\d{2}-\\d{2})",
+        "allowUrlPrefixes": [
+          "https://news.bjx.com.cn/html/"
+        ],
+        "parseMode": "html",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "中国",
+        "技术产品",
+        "P1",
+        "目标权重 1.0"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-gg-storage-cn",
+      "name": "高工储能（储能频道待核实）",
+      "kind": "web_list",
+      "config": {
+        "url": "https://www.gg-lb.com/",
+        "allowUrlPrefixes": [
+          "https://www.gg-lb.com/",
+          "https://gg-lb.com/"
+        ],
+        "parseMode": "html",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "中国",
+        "产业链",
+        "技术产品",
+        "市场融资",
+        "P1",
+        "目标权重 1.0"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false,
+      "enabled": false
+    },
+    {
+      "id": "web-cnesa-cn-industry",
+      "name": "中关村储能产业技术联盟 CNESA（产业观察）",
+      "kind": "web_list",
+      "config": {
+        "url": "https://www.cnesa.org/information/?column_id=58",
+        "itemSelector": "a[href*='detail/']",
+        "titleSelector": "h2, h3, h4, h5, .title, .tit, [class$=\"-title\"], [class$=\"_title\"]",
+        "publishedAtRegex": "(\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2})",
+        "allowUrlPrefixes": [
+          "https://www.cnesa.org/information/detail/"
+        ],
+        "detail": {
+          "maxFetches": 8,
+          "publishedAtRegex": "在(?:\\s|&nbsp;|<[^>]+>)*(\\d{4}-\\d{2}-\\d{2})(?:\\s|&nbsp;|<[^>]+>)*发布"
+        },
+        "parseMode": "html",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1_5",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "行业协会",
+        "中国",
+        "产业链",
+        "P2",
+        "目标权重 1.1"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "web-cnesa-cn-policy",
+      "name": "中关村储能产业技术联盟 CNESA（政策动态）",
+      "kind": "web_list",
+      "config": {
+        "url": "https://www.cnesa.org/information/?column_id=3",
+        "itemSelector": "a[href*='detail/']",
+        "titleSelector": "h2, h3, h4, h5, .title, .tit, [class$=\"-title\"], [class$=\"_title\"]",
+        "publishedAtRegex": "(\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2})",
+        "allowUrlPrefixes": [
+          "https://www.cnesa.org/information/detail/"
+        ],
+        "detail": {
+          "maxFetches": 8,
+          "publishedAtRegex": "在(?:\\s|&nbsp;|<[^>]+>)*(\\d{4}-\\d{2}-\\d{2})(?:\\s|&nbsp;|<[^>]+>)*发布"
+        },
+        "parseMode": "html",
+        "publishedAtUtcOffset": "+08:00",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1_5",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "行业协会",
+        "中国",
+        "政策监管",
+        "P2",
+        "目标权重 1.1"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
     }
   ]
 }

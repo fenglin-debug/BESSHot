@@ -24,14 +24,11 @@ function machineChannel(req: FastifyRequest): string {
 
 function classifyAnsweredMachineExit(path: string): MachineAction | null {
   if (
-    path === "/api/v1/agent"
-    || path.startsWith("/api/v1/agent/")
-    || path === "/llms.txt"
-    || /^\/items\/[^/]+\/markdown$/.test(path)
+    /^\/items\/[^/]+\/markdown$/.test(path)
   ) {
-    return "agent_md";
+    return "markdown";
   }
-  if (path.startsWith("/api/v1/") || path === "/openapi-v1.json") {
+  if (path.startsWith("/api/v1/")) {
     return "v1_api";
   }
   return null;
@@ -57,7 +54,7 @@ export function createGrowthServerModule(deps: GrowthServerDeps = {}): ServerMod
     on: {
       exitServed(exit: string, req: FastifyRequest) {
         try {
-          if (exit !== "rss" && exit !== "mcp") return;
+          if (exit !== "rss") return;
           const pathname = (req.raw.url ?? "/").split("?")[0] ?? "/";
           aggregator.record({
             category: "machine",

@@ -153,7 +153,7 @@ const METRICS: Array<[key: string, unit: Unit]> = [
 ];
 export function metricItems(metrics: Record<string, number>, locale: Locale): Array<{ value: number; unit: string }> {
   const t = translator(locale);
-  return METRICS.filter(([k]) => typeof metrics[k] === "number" && (k !== "modelsReleased" || metrics[k]! > 0)).map(([k, unit]) => ({ value: metrics[k]!, unit: t(unit(metrics[k]!)) }));
+  return METRICS.filter(([k]) => typeof metrics[k] === "number" && metrics[k]! > 0).map(([k, unit]) => ({ value: metrics[k]!, unit: t(unit(metrics[k]!)) }));
 }
 
 /**

@@ -17,7 +17,7 @@ import { FontSelect } from "../components/shell/FontSelect";
 import { ThemeSwitch } from "../components/shell/ThemeSwitch";
 import { LanguageSwitch } from "../components/shell/LanguageSwitch";
 import { Filings } from "../components/shell/Filings";
-import { IconBookmark, IconChevronRight, IconGlobe, IconGrid, IconHeart, IconMessage, IconMoon, IconPlug, IconSparkles } from "../components/icons";
+import { IconBookmark, IconChevronRight, IconGlobe, IconGrid, IconHeart, IconMessage, IconMoon, IconSparkles } from "../components/icons";
 import { Link } from "../lib/link";
 import { feedPath, hasEnglish, L, localeOf, translator, useLocale, useT, type Locale, type Text } from "../lib/i18n";
 
@@ -42,14 +42,10 @@ type Row = { to: string; label: Text; icon: ReactNode; detail?: ReactNode };
 /** Whether a row shows on a page in this language: an English page leaves out rows to pages without an English edition. */
 const shown = (row: Row, locale: Locale) => locale === "zh" || hasEnglish(row.to.split(/[?#]/)[0]!);
 
-/** The ways in that the agent page offers, the modules' first; its row names the first three. */
-const agentWays = () => [...webModules().flatMap((m) => m.agentWays ?? []), "MCP", "RSS", "API"];
-
 /** The modules' tools first, then the engine's. */
 const tools = (): Row[] => [
   ...webModules().flatMap((m) => m.tools ?? []),
   ...(topicsInNav ? [{ to: "/topics", label: L("主题", "Topics"), icon: <IconGrid size={20} /> }] : []),
-  { to: "/agent", label: L("Agent 接入", "For Agents"), icon: <IconPlug size={20} />, detail: agentWays().slice(0, 3).join(" · ") },
 ];
 
 function Group({ title, children }: { title?: string; children: ReactNode }) {

@@ -1,3 +1,5 @@
+import type { PublicationRegion } from "@aihot/industry/countries";
+import type { Fragment } from "postgres";
 // What an issue carries. A period carries its selected reports: public, not backfill, attributed by
 // the later of arrival and release, and not released long after they happened. The daily is computed
 // by rule, without a model judging anything: one entry per event, its most authoritative report with
@@ -49,6 +51,8 @@ const COMMENTARY = new Set<string>(CATEGORIES.filter((c) => "commentary" in c).m
 const MEMORY_DAYS = 7;
 
 export interface ReportEntry {
+  country?: string | null;
+  region?: PublicationRegion | null;
   itemId: string;
   factId: string | null;
   storyPublicId: string | null;
@@ -101,18 +105,55 @@ export interface EditionEntry {
 }
 
 type ReportRow = RepresentativeIdentity & {
-  id: string; title: string; summary: string | null; url: string; category: string | null; tags: string[]; score: number | null;
+  id: string; country: string | null; region: PublicationRegion | null; title: string; summary: string | null; url: string; category: string | null; tags: string[]; score: number | null;
   first_party: boolean; body_mode: "full" | "summary"; timeline_at: Date;
   source_id: string; source_name: string; source_kind: string;
   fact_id: number | null; fact_public_id: string | null; story_id: number | null; story_public_id: string | null;
 };
 
-const REPORT_FIELDS = sql`p.article_id AS id, p.title, p.summary, p.url, p.category, p.tags, p.score, (s.tier = 'T1') AS first_party, p.body_mode, p.timeline_at,
+const REPORT_FIELDS = sql`p.article_id AS id, p.country, p.region, p.title, p.summary, p.url, p.category, p.tags, p.score, (s.tier = 'T1') AS first_party, p.body_mode, p.timeline_at,
   ${REPRESENTATIVE_COLUMNS}, s.id AS source_id, s.name AS source_name, s.kind AS source_kind,
   f.id AS fact_id, f.public_id AS fact_public_id, live_st.id AS story_id, live_st.public_id::text AS story_public_id`;
 
 /** Resolves f.story_id through any merged_into chain to the surviving live story. */
 const LIVE_STORY_JOIN = sql`LEFT JOIN LATERAL (${survivingStory(sql`f.story_id`)}) live_st ON f.story_id IS NOT NULL`;
+
+type WindowBound = Date | Fragment;
+
+/** A selected report's edition window is set by the later of arrival and release. */
+function reportWindow(start: WindowBound, end: WindowBound) {
+  return sql`p.visibility = 'public' AND p.selected AND NOT p.backfill
+    AND (
+      (p.visible_after <= p.timeline_at AND p.timeline_at >= ${start} AND p.timeline_at < ${end})
+      OR (p.visible_after > p.timeline_at AND p.visible_after >= ${start} AND p.visible_after < ${end})
+    )
+    AND p.timeline_at >= ${start}::timestamptz - interval '24 hours'`;
+}
+
+/** The reports that can make a daily publishable, in one fresh probe for all missing windows. */
+export async function readyDailyWindows(windows: { key: string; start: Date; end: Date }[]): Promise<Set<string>> {
+  if (!windows.length) return new Set();
+  const start = sql`w.start_at`;
+  const end = sql`w.end_at`;
+  const rows = await sql.begin("isolation level read committed", async (tx) => {
+    await tx`SELECT pg_advisory_xact_lock(hashtext('report_candidates'))`;
+    return tx<{ key: string }[]>`
+      SELECT w.key FROM jsonb_to_recordset(${tx.json(windows.map(({ key, start, end }) => ({
+        key, start_at: start.toISOString(), end_at: end.toISOString(),
+      })))}) AS w(key text, start_at timestamptz, end_at timestamptz)
+      WHERE EXISTS (SELECT 1 FROM publications p WHERE ${reportWindow(start, end)})
+        OR EXISTS (
+          SELECT 1 FROM publications p
+          WHERE ${listedCondition(end)} AND NOT p.backfill AND p.timeline_at >= ${start} AND p.timeline_at < ${end}
+          AND (p.score IS NOT NULL OR EXISTS (
+            -- An unscored editorial report can still anchor a missed fact after enough evidence arrives.
+            SELECT 1 FROM fact_articles fa JOIN sources s ON s.id = p.source_id
+            WHERE fa.article_id = p.article_id AND s.participation_mode = 'editorial' AND ${evidenceCondition()}
+          ))
+        )`;
+  });
+  return new Set(rows.map(row => row.key));
+}
 
 /**
  * The selected reports a period [start, end) carries. Each counts once, in the period readers first saw
@@ -130,13 +171,7 @@ export async function periodReports(start: Date, end: Date): Promise<ReportRow[]
       FROM publications p JOIN sources s ON s.id = p.source_id
       LEFT JOIN facts f ON f.id = p.fact_id AND ${ownFactEvidenceCondition()}
       ${LIVE_STORY_JOIN}
-      -- Attribute each item by the later of arrival and release; either range can use its index.
-      WHERE p.visibility = 'public' AND p.selected AND NOT p.backfill
-        AND (
-          (p.visible_after <= p.timeline_at AND p.timeline_at >= ${start} AND p.timeline_at < ${end})
-          OR (p.visible_after > p.timeline_at AND p.visible_after >= ${start} AND p.visible_after < ${end})
-        )
-        AND p.timeline_at >= ${start}::timestamptz - interval '24 hours'`;
+      WHERE ${reportWindow(start, end)}`;
   });
 }
 
@@ -150,7 +185,7 @@ function roleOf(kind: string, official: boolean): string {
 function reportEntry(r: ReportRow): ReportEntry {
   const official = representativePriority(r) < 3;
   return {
-    itemId: r.id, factId: r.fact_public_id, storyPublicId: r.story_public_id, title: r.title, summary: r.summary ?? "",
+    itemId: r.id, country: r.country, region: r.region, factId: r.fact_public_id, storyPublicId: r.story_public_id, title: r.title, summary: r.summary ?? "",
     sourceName: r.source_name, sourceUrl: r.url, sourceId: r.source_id, firstParty: r.first_party, official,
     role: roleOf(r.source_kind, official), score: r.score, publishedAt: r.timeline_at.toISOString(),
   };

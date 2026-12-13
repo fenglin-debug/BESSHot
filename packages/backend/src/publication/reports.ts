@@ -1,7 +1,10 @@
+import { isPublicationRegion, REGIONS, type PublicationRegion } from "@aihot/industry/countries";
+import { classifyGeography, pickCardTagKeys, type CardTagKey } from "@aihot/contracts/card-tags";
 // Reports through the public read layer: website DTOs and the v1 shapes. Only real reports are
 // listed; a missing date is a 404, never another day. Withdrawn citations are marked, not shown.
 import type { PeriodKind, ReportCitation, ReportDetail, ReportIndexEntry, ReportKind, ReportNavigationEntry } from "@aihot/contracts/reports";
 import { REPORTS, SITE, withSubject } from "@aihot/site";
+import { formatPowerCapacity } from "@aihot/contracts/units";
 import { survivingStory } from "../events/identity.ts";
 import { sql } from "../db.ts";
 import { cached, type Cached } from "../lib/cache.ts";
@@ -101,6 +104,12 @@ interface ReportRow {
 }
 
 interface Availability {
+  country: string | null;
+  region: PublicationRegion | null;
+  coverageKey: string | null;
+  factId: number | null;
+  tags: string[];
+  cardTagKeys: CardTagKey[];
   available: boolean;
   /** The article's public summary, for issues saved before summaries were frozen into them. */
   summary: string | null;
@@ -115,8 +124,10 @@ interface Availability {
 async function availability(ids: string[]): Promise<Map<string, Availability>> {
   const out = new Map<string, Availability>();
   if (ids.length === 0) return out;
-  const rows = await sql<{ id: string; available: boolean; summary: string | null; first_party: boolean; source_id: string; source_name: string | null; icon_url: string | null; story_id: string | null; at: Date | null }[]>`
-    SELECT p.article_id AS id, (${listedCondition(new Date())}) AS available, p.summary, (s.tier = 'T1') AS first_party, p.source_id, s.name AS source_name, s.icon_url,
+  const rows = await sql<{ id: string; available: boolean; country: string | null; region: PublicationRegion | null; coverage_key: string | null; fact_id: number | null; tags: string[]; title: string; original_title: string | null; category: string | null; summary: string | null; first_party: boolean; source_id: string; source_name: string | null; icon_url: string | null; story_id: string | null; at: Date | null }[]>`
+    SELECT p.article_id AS id, (${listedCondition(new Date())}) AS available, p.country, p.region, p.coverage_key, p.fact_id, p.tags,
+      p.title, p.summary, p.category, CASE WHEN NOT p.suppress_original THEN p.original_title END AS original_title,
+      (s.tier = 'T1') AS first_party, p.source_id, s.name AS source_name, s.icon_url,
       live_st.public_id::text AS story_id, coalesce(p.published_at, p.discovered_at) AS at
     FROM publications p LEFT JOIN sources s ON s.id = p.source_id
     LEFT JOIN LATERAL (${survivingStory(sql`p.story_id`)}) live_st ON p.story_id IS NOT NULL
@@ -124,6 +135,9 @@ async function availability(ids: string[]): Promise<Map<string, Availability>> {
   for (const r of rows) {
     out.set(r.id, {
       available: r.available,
+      country: r.country, region: isPublicationRegion(r.region) ? r.region : null, coverageKey: r.coverage_key, factId: r.fact_id, tags: r.tags,
+      cardTagKeys: r.available ? pickCardTagKeys({ title: r.title, originalTitle: r.original_title, summary: r.summary,
+        category: r.category, region: r.region, tags: r.tags }) : [],
       summary: r.summary,
       firstParty: r.first_party,
       sourceId: r.source_id,
@@ -195,7 +209,7 @@ function writtenLeadId(content: Record<string, any>, kind: "daily" | "periodic",
 }
 
 /**
- * The lead an issue shows, everywhere it is shown (page, indexes, feeds, v1, MCP). An issue that
+ * The lead an issue shows, everywhere it is shown (page, indexes, feeds, v1). An issue that
  * names its lead item leads with that entry's own title and summary; once the item is withdrawn, the
  * next candidate still public leads in its own words, so a withdrawn report is never set above the
  * others. An earlier issue keeps its written lead, else its first cited item still public. A weekly's
@@ -206,16 +220,27 @@ function writtenLeadId(content: Record<string, any>, kind: "daily" | "periodic",
 export function issueLead(content: Record<string, any>, kind: "daily" | "periodic", gone: Set<string>): IssueLead | null {
   const candidates = leadCandidates(content, kind);
   if (!candidates.length) {
-    const title = kind === "daily" ? content.lead?.title : periodicHeadline(content);
-    return title ? { itemId: null, title: String(title), leadParagraph: kind === "daily" ? content.lead?.leadParagraph ?? null : null } : null;
+    const rawTitle = kind === "daily" ? content.lead?.title : periodicHeadline(content);
+    const title = typeof rawTitle === "string" ? rawTitle.trim() : "";
+    if (title) return { itemId: null, title: formatPowerCapacity(title), leadParagraph: kind === "daily" ? content.lead?.leadParagraph ?? null : null };
+    const flash = (content.flashes ?? []).find((f: any) => typeof f?.title === "string" && f.title.trim() && (!f.itemId || !gone.has(String(f.itemId))));
+    return flash ? { itemId: flash.itemId ? String(flash.itemId) : null, title: formatPowerCapacity(String(flash.title).trim()), leadParagraph: null } : null;
   }
   const first = candidates.find((e) => !e.itemId || !gone.has(String(e.itemId)));
-  if (!first) return null;
-  const lead = { itemId: first.itemId ? String(first.itemId) : null, title: String(first.title ?? "") };
+  if (!first) {
+    const fallback = (content.flashes ?? []).find((f: any) => typeof f?.title === "string" && f.title.trim() && (!f.itemId || !gone.has(String(f.itemId))));
+    return fallback ? { itemId: fallback.itemId ? String(fallback.itemId) : null, title: formatPowerCapacity(String(fallback.title).trim()), leadParagraph: null } : null;
+  }
+  const lead = { itemId: first.itemId ? String(first.itemId) : null, title: formatPowerCapacity(String(first.title ?? "").trim()) };
   const writtenId = content.leadItemId ? null : writtenLeadId(content, kind);
-  if (writtenId && first.itemId === writtenId) return { ...lead,
-    title: String(kind === "daily" ? content.lead.title : periodicHeadline(content)),
-    leadParagraph: kind === "daily" ? content.lead.leadParagraph ?? null : null };
+  if (writtenId && first.itemId === writtenId) {
+    const writtenTitle = String(kind === "daily" ? content.lead.title : periodicHeadline(content)).trim();
+    return {
+      ...lead,
+      title: formatPowerCapacity(writtenTitle || lead.title),
+      leadParagraph: kind === "daily" ? content.lead.leadParagraph ?? null : null,
+    };
+  }
   if (kind === "periodic") return { ...lead, leadParagraph: null };
   const own = first.itemId === content.leadItemId && typeof content.lead?.leadParagraph === "string";
   return { ...lead, leadParagraph: own ? content.lead.leadParagraph : (content.leadItemId || writtenId) && typeof first.summary === "string" ? first.summary : null };
@@ -319,16 +344,24 @@ function citationFrom(raw: Record<string, any>, avail: Map<string, Availability>
   if (!stillPublic(raw, avail)) {
     // Withdrawn since: the reader sees a marked title; the summary and links are not sent at all.
     return {
-      itemId: id, title: String(raw.title ?? ""), summary: null, sourceName: "", sourceUrl: "", sourceIconUrl: null,
+      itemId: id, region: null, title: String(raw.title ?? ""), summary: null, sourceName: "", sourceUrl: "", sourceIconUrl: null,
       firstParty: false, publishedAt: null, available: false,
     };
   }
   const iconSrcSet = a?.sourceIcon ? proxiedImageSet(a.sourceIcon, "avatar") : null;
   const metadata = citationMetadata(raw, a);
+  const inferred = a ? null : classifyGeography({ title: String(raw.title ?? ""), summary: metadata.summary, country: raw.country });
+  const geography = a ? { country: a.country, region: a.region } : {
+    country: inferred?.country ?? null,
+    region: inferred?.region ?? (isPublicationRegion(raw.region) && raw.region !== REGIONS.GLOBAL ? raw.region : null),
+  };
   return {
     itemId: id,
-    title: String(raw.title ?? ""),
+    title: formatPowerCapacity(String(raw.title ?? "")),
     ...metadata,
+    summary: metadata.summary ? formatPowerCapacity(metadata.summary) : null,
+    country: geography.country, region: geography.region, coverageKey: a?.coverageKey ?? null, factId: a?.factId ?? null, tags: a?.tags,
+    cardTagKeys: a?.cardTagKeys,
     sourceId: a?.sourceId ?? (typeof raw.sourceId === "string" ? raw.sourceId : null),
     sourceName: publicSourceName(metadata.sourceName),
     sourceIconUrl: a?.sourceIcon ? proxiedImage(a.sourceIcon, "avatar") : null,
@@ -629,7 +662,7 @@ export async function dailyWithNotes(date: string | "latest") {
   };
   const notes = new Map<string, DailyNote>();
   for (const i of raw.filter(ok)) {
-    const related = (i.related ?? []).filter((x: any) => x.itemId && ok(x)).map((x: any) => ({ title: String(x.title), link: itemUrl(x.itemId) }));
+    const related = (i.related ?? []).filter((x: any) => x.itemId && ok(x)).map((x: any) => ({ title: formatPowerCapacity(String(x.title)), link: itemUrl(x.itemId) }));
     const otherSources = Number(i.sources) > 1 ? Number(i.sources) - 1 : 0;
     if (otherSources || related.length || i.followUp) notes.set(i.itemId ? String(i.itemId) : (links(i).aihot ?? links(i).original), { otherSources, related, followUp: i.followUp ?? null });
   }
@@ -638,8 +671,8 @@ export async function dailyWithNotes(date: string | "latest") {
       label: String(s.label),
       items: (s.items ?? []).filter(ok).map((i: any): V1DailyItem => ({
         id: i.itemId ? String(i.itemId) : null,
-        title: String(i.title),
-        summary: String(metadata(i).summary ?? ""),
+        title: formatPowerCapacity(String(i.title)),
+        summary: formatPowerCapacity(String(metadata(i).summary ?? "")),
         source: sourceOf(i),
         links: links(i),
         attribution: attribution(i.itemId ? itemUrl(i.itemId) : url),
@@ -661,7 +694,7 @@ export async function dailyWithNotes(date: string | "latest") {
       sections,
       flashes: (c.flashes ?? []).filter(ok).map((i: any): V1DailyFlash => ({
         id: i.itemId ? String(i.itemId) : null,
-        title: String(i.title),
+        title: formatPowerCapacity(String(i.title)),
         source: sourceOf(i),
         links: links(i),
         publishedAt: metadata(i).publishedAt ?? r.generated_at.toISOString(),
@@ -669,8 +702,8 @@ export async function dailyWithNotes(date: string | "latest") {
       })),
       highlights: highlights.map((i: any): V1DailyItem => ({
         id: i.itemId ? String(i.itemId) : null,
-        title: String(i.title),
-        summary: String(metadata(i).summary ?? ""),
+        title: formatPowerCapacity(String(i.title)),
+        summary: formatPowerCapacity(String(metadata(i).summary ?? "")),
         source: sourceOf(i),
         links: links(i),
         attribution: attribution(i.itemId ? itemUrl(i.itemId) : url),
@@ -736,7 +769,7 @@ export async function feedIssues(kind: ReportKind, limit: number): Promise<FeedI
       sections: groups.map((g) => ({
         ...(g.key ? { key: g.key } : {}),
         label: String(g.label),
-        items: (g.items ?? []).filter((i) => i.itemId && !gone.has(i.itemId)).map((i) => ({ id: String(i.itemId), title: String(i.title) })),
+        items: (g.items ?? []).filter((i) => i.itemId && !gone.has(i.itemId)).map((i) => ({ id: String(i.itemId), title: formatPowerCapacity(String(i.title)) })),
       })).filter((s) => s.items.length > 0),
     };
     return period?.composed ? Object.assign(issue, { [COMPOSED_OVERVIEW]: period.composed }) : issue;
@@ -792,8 +825,8 @@ export async function v1Period(kind: PeriodKind, key: string | "latest"): Promis
       const sourceId = a?.sourceId ?? (typeof i.sourceId === "string" ? i.sourceId : null);
       return {
         id: i.itemId ? String(i.itemId) : null,
-        title: String(i.title),
-        summary: String(metadata.summary ?? ""),
+        title: formatPowerCapacity(String(i.title)),
+        summary: formatPowerCapacity(String(metadata.summary ?? "")),
         source: { ...(sourceId ? { id: sourceId } : {}), name: metadata.sourceName },
         links: { aihot: i.itemId ? itemUrl(i.itemId) : null, original: metadata.sourceUrl },
         publishedAt: metadata.publishedAt,

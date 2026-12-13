@@ -1,7 +1,9 @@
+import type { PublicationRegion } from "@aihot/industry/countries";
+import type { CardTagKey } from "./card-tags.ts";
 // First-party site API (/api/site/*). Not a public API: it may evolve with the website,
-// but it is served from the same public read layer as v1, RSS and MCP.
+// but it is served from the same public read layer as v1 and RSS.
 import type { MentionTarget } from "./mentions.ts";
-import type { CategoryKey, ChannelKey, RegionFilterKey } from "./taxonomy.ts";
+import type { CategoryKey, ChannelKey, FeedFacets, RegionFilterKey } from "./taxonomy.ts";
 
 export interface SourceRef {
   /** Stable canonical source id (`sources.id`); optional for legacy/unbacked citations. */
@@ -65,6 +67,8 @@ export interface StoryRef {
 
 /** What every site answer about an article carries; a card and a page each add the X post in their own form. */
 export interface ItemSummary {
+  country?: string | null;
+  region: PublicationRegion | null;
   id: string;
   title: string;
   originalTitle: string | null;
@@ -83,8 +87,21 @@ export interface ItemSummary {
   story: StoryRef | null;
 }
 
+export const PROJECT_LEAD_STAGES = ["announced", "tender", "awarded", "financing", "construction", "operation"] as const;
+
+export interface ProjectLead {
+  name: string;
+  country: string | null;
+  owner: string | null;
+  powerMw: number | null;
+  energyMwh: number | null;
+  stage: (typeof PROJECT_LEAD_STAGES)[number] | null;
+}
+
 /** The fields rendered by a site feed card; full original text lives in the item detail. */
-export interface FeedItemSummary extends Pick<ItemSummary, "id" | "title" | "summary" | "reason" | "source" | "publishedAt" | "timelineAt" | "category" | "tags" | "score" | "selected" | "channel"> {
+export interface FeedItemSummary extends Pick<ItemSummary, "id" | "title" | "summary" | "reason" | "source" | "publishedAt" | "timelineAt" | "category" | "country" | "region" | "tags" | "score" | "selected" | "channel"> {
+  /** Filter keys projected from the publication before formatting the text. */
+  cardTagKeys?: CardTagKey[];
   x: (Pick<XPostView, "authorName" | "handle" | "avatarUrl" | "avatarSrcSet" | "media" | "article"> & {
     quoted: Omit<NonNullable<XPostView["quoted"]>, "url"> | null;
   }) | null;
@@ -93,6 +110,10 @@ export interface FeedItemSummary extends Pick<ItemSummary, "id" | "title" | "sum
    * so the card can say "同一件事，精选收录的是《…》" instead of claiming a seat of its own.
    */
   sameEvent?: { id: string; title: string } | null;
+  project?: ProjectLead | null;
+  coverageKey?: string | null;
+  /** Same-day duplicate coverage folded under this item in /all ("另外 N 家报道"). */
+  relatedReports?: Array<{ id: string; title: string; source: SourceRef; project?: ProjectLead | null }>;
 }
 
 export interface GroupInfo {
@@ -108,11 +129,20 @@ export interface GroupInfo {
   memberIds?: string[];
 }
 
+export interface CoverageReport {
+  id: string;
+  title: string;
+  source: SourceRef;
+  scope?: { zh: string; en: string };
+  project?: ProjectLead | null;
+}
+
 export interface TimelineCard {
   key: string;
   anchorAt: string;
   item: FeedItemSummary;
   group: GroupInfo | null;
+  coverage?: { title: string; reports: CoverageReport[]; memberIds: string[]; sources: string[] } | null;
 }
 
 export interface HotStripEntry {
@@ -124,9 +154,10 @@ export interface HotStripEntry {
   itemId: string | null;
   participants: HotParticipant[];
   participantCount: number;
+  regions?: RegionFilterKey[];
 }
 
-export interface TimelineFilters {
+export interface TimelineFilters extends FeedFacets {
   channel: ChannelKey;
   category: CategoryKey | null;
   tag: string | null;
@@ -150,6 +181,7 @@ export interface PoolResponse {
   pageCount: number;
   total: number;
   todayCount: number;
+  dayCounts?: Record<string, number>;
   freshness: string;
 }
 
@@ -377,6 +409,9 @@ export interface StoryFollowupsResponse { items: StoryFollowup[]; more: boolean 
  * source name of the day they were saved; a public item also brings the name shown today.
  */
 export interface ItemAvailability {
+  country?: string | null;
+  region?: PublicationRegion | null;
+  tags?: string[];
   status: "public" | "summary-only" | "unavailable";
   sourceName?: string;
   /** The current public title and summary in the requested language. */

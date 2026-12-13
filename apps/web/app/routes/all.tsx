@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { ContentWidth } from "../components/ui/ContentWidth";
+import { useEffect, useState } from "react";
 import { redirect, useLoaderData, useNavigation, useSearchParams } from "react-router";
 import type { Route } from "./+types/all";
 import type { PoolResponse } from "@aihot/contracts/site";
@@ -8,8 +9,9 @@ import { ENGLISH } from "@aihot/contracts/english";
 import { beijingTime } from "@aihot/contracts/time";
 import { cachedPage, loadOr404, pagePathname } from "../lib/api.server";
 import { pageReuse } from "../lib/page-reuse";
-import { feedListPath, filterKeep, filterParams, hasFeedFilters, itemListLd, listPath, pageMeta, readFilters } from "../lib/seo";
-import { ActiveFilters, CategoryTabs, FeedBar, FilterButton, RegionTabs, SearchField, TagClear } from "../features/feed/Filters";
+import { canonicalRegionAddress, feedListPath, filterKeep, filterParams, hasFeedFilters, itemListLd, listPath, pageMeta, readFilters } from "../lib/seo";
+import { ActiveFilters, FeedBar, FilterButton, RegionTabs, SearchField, TagClear } from "../features/feed/Filters";
+import { ToggleChip } from "../components/ui/Controls";
 import { PillTabs } from "../components/ui/Tabs";
 import { DayList, Pagination } from "../features/feed/DayList";
 import { EmptyState } from "../components/ui/Page";
@@ -18,6 +20,7 @@ import { PhoneBar } from "../components/shell/PhoneBar";
 import { isPhone, type Screen } from "../components/shell/screens";
 import { openSearch } from "../features/search/SearchOverlay";
 import { addRecentSearch } from "../lib/local-state";
+import { readRaw, writeRaw } from "../lib/browser-storage";
 import { formatCount } from "../lib/format";
 import { Link } from "../lib/link";
 import { apiIn, L, localeOf, localizePath, pagePath, translator, useLocale, useT } from "../lib/i18n";
@@ -30,16 +33,21 @@ const ALL_TITLE = L(subjectAfter("全部", "动态"), `All ${SITE.subject} News`
 
 export async function loader({ request }: Route.LoaderArgs) {
   const url = new URL(request.url);
+  const canonicalRegion = canonicalRegionAddress(url);
+  if (canonicalRegion) throw redirect(canonicalRegion, 308);
   const locale = localeOf(pagePathname(request));
   const q = url.searchParams.get("q")?.trim().slice(0, 200) || null;
   const tab = url.searchParams.get("tab") === "relevance" ? "relevance" : null;
   // Older deep-paging parameters (deep, anchorAt) still open a normal page.
   const page = Math.min(Math.max(Number.parseInt(url.searchParams.get("page") ?? "1", 10) || 1, 1), 50);
+  const filters = readFilters(url.searchParams);
   const data = await loadOr404<PoolResponse>(
-    listPath(apiIn("/pool", locale), { ...filterParams(readFilters(url.searchParams)), q, tab, page: page > 1 ? page : null }),
+    listPath(apiIn("/pool", locale), { ...filterParams(filters), q, tab, page: page > 1 ? page : null }),
     // The busy page keeps the search, so it can be tried again as it was.
     { signal: request.signal, busyRedirect: localizePath(`/all/search-busy${url.search}`, locale) },
   );
+  if (filters.region && (data.filters.region !== filters.region || data.items.some(i => i.region !== filters.region)))
+    throw new Response("Region data is out of sync", { status: 502 });
   // Past the last page of what there is: the last page, with the same search and filters.
   if (data.total > 0 && data.page > data.pageCount) throw redirect(localizePath(pageHref(url.searchParams, data.pageCount), locale));
   return cachedPage(60, { data });
@@ -71,6 +79,7 @@ export function meta({ loaderData, location }: Route.MetaArgs) {
 }
 
 const ALL_BACK = L("全部", "All");
+const DENSITY_STORAGE_KEY = "besshot:all-density";
 
 function pageHref(params: URLSearchParams, page: number) {
   return feedListPath("/all", params, { page: page > 1 ? page : null });
@@ -84,15 +93,29 @@ export default function AllPage() {
   const locale = useLocale();
   const f = data.filters;
   const busy = navigation.state === "loading" && !!navigation.location && pagePath(navigation.location.pathname) === "/all";
+  const [density, setDensity] = useState<"compact" | "summary">("compact");
+  const [hideSelected, setHideSelected] = useState(false);
+
+  useEffect(() => {
+    const saved = readRaw(DENSITY_STORAGE_KEY, "local");
+    if (saved === "summary" || saved === "compact") setDensity(saved);
+  }, []);
+  const switchDensity = (next: "compact" | "summary") => {
+    setDensity(next);
+    writeRaw(DENSITY_STORAGE_KEY, next, "local");
+  };
+
   // A new search from here keeps the list's filter and, for a search, the chosen order (as the phone search does).
   const keep = { ...filterKeep(f), tab: f.q && params.get("tab") === "relevance" ? "relevance" : null };
   const searchTabHref = (tab: "time" | "relevance") => feedListPath("/all", params, { tab: tab === "relevance" ? tab : null });
   const shownTag = f.tag ? displayTagIn(f.tag, locale) : null;
   const filtered = hasFeedFilters(f);
-  const clearFilters = feedListPath("/all", params, { category: null, channel: null, tag: null, region: null });
+  const clearFilters = feedListPath("/all", params, { category: null, channel: null, tag: null, region: null, tech: null, role: null });
   const title = f.q ? t(`搜索“${f.q}”`, `Search: “${f.q}”`) : f.tag ? (shownTag ? `#${shownTag}` : t("标签筛选", "Tag filter")) : null;
   const updated = beijingTime(data.freshness);
   const found = data.total >= 2000 ? t("2000+", "2,000+") : formatCount(data.total, locale);
+  const visibleItems = hideSelected ? data.items.filter((it) => !it.selected) : data.items;
+
   // Searches are remembered in this browser for the phone search (listed in the privacy notice).
   useEffect(() => {
     if (f.q) addRecentSearch(f.q);
@@ -102,8 +125,34 @@ export default function AllPage() {
     if (params.get("search") === "1" && isPhone()) openSearch(f.q ?? "");
   }, []);
 
+  const listControls = (
+    <span className="inline-flex items-center gap-2">
+      <span role="group" aria-label={t("视图密度", "View density")} className="inline-flex h-7 items-center rounded-full border border-line bg-well p-0.5 text-ui-caption">
+        <button
+          type="button"
+          aria-pressed={density === "compact"}
+          onClick={() => switchDensity("compact")}
+          className={`h-6 rounded-full px-2.5 font-medium transition-colors ${density === "compact" ? "bg-surface text-ink shadow-[var(--shadow-thumb)] dark:bg-raised" : "text-ink-3 hover:text-ink"}`}
+        >
+          {t("紧凑", "Compact")}
+        </button>
+        <button
+          type="button"
+          aria-pressed={density === "summary"}
+          onClick={() => switchDensity("summary")}
+          className={`h-6 rounded-full px-2.5 font-medium transition-colors ${density === "summary" ? "bg-surface text-ink shadow-[var(--shadow-thumb)] dark:bg-raised" : "text-ink-3 hover:text-ink"}`}
+        >
+          {t("摘要", "Summary")}
+        </button>
+      </span>
+      <ToggleChip on={hideSelected} onToggle={() => setHideSelected((v) => !v)}>
+        {t("隐藏精选", "Hide picks")}
+      </ToggleChip>
+    </span>
+  );
+
   return (
-    <div className="pb-6">
+    <ContentWidth className="pb-6">
       {/* Phones: the feed bar, or for a search the query (tap to change it) and back to 全部. */}
       {f.q ? (
         <PhoneBar
@@ -121,18 +170,18 @@ export default function AllPage() {
       )}
       <ActiveFilters base="/all" category={f.category} channel={f.channel} tag={f.tag} region={f.region ?? null} />
 
-      {/* Desktop, as on 精选: the title, then category + search, then the region row below. */}
+      {/* Desktop, identical to 精选: title + single-row region pills & search field. */}
       <div className="lg:flex lg:items-center lg:gap-1.5">
         <h1 className="sr-only lg:not-sr-only lg:text-ui-heading-lg lg:font-semibold lg:leading-[1.3] lg:text-ink">{title ?? t(ALL_TITLE)}</h1>
         {f.tag && !f.q && <TagClear base="/all" tag={f.tag} />}
       </div>
-      <div className="mb-5 mt-4 hidden flex-col gap-2.5 lg:flex">
-        <div className="flex items-center justify-between gap-4">
-          <CategoryTabs base="/all" category={f.category} channel={f.channel} layoutId="all-cat-desk" className="min-w-0" />
-          <SearchField defaultValue={f.q ?? ""} keep={keep} />
-        </div>
-        <RegionTabs base="/all" region={f.region ?? null} layoutId="all-region-desk" className="min-w-0" />
+      <div className="mb-5 mt-4 hidden items-center justify-between gap-3 lg:flex">
+        <RegionTabs base="/all" region={f.region ?? null} layoutId="all-region-desk" showLabel={false} className="min-w-0" />
+        <SearchField defaultValue={f.q ?? ""} keep={keep} className="lg:w-56" />
       </div>
+
+      {/* Phones keep the density + hide-selected controls in a compact row above the list. */}
+      <div className="mb-2 flex justify-end lg:hidden">{listControls}</div>
 
       {f.q && (
         <div className="mb-3 mt-1 flex flex-wrap items-center justify-between gap-2 lg:mt-0">
@@ -157,37 +206,50 @@ export default function AllPage() {
       )}
 
       <div className={`transition-opacity ${busy ? "opacity-55 delay-150" : ""}`}>
-        {data.items.length === 0 ? (
+        {visibleItems.length === 0 ? (
           <div className="mt-2 lg:card">
             <EmptyState
-              title={t("没有找到相关内容", "Nothing found")}
+              title={hideSelected && data.items.length > 0 ? t("本页条目均已收录在精选", "All items on this page are in Top Picks") : t("没有找到相关内容", "Nothing found")}
               action={
-                (f.q && f.tab === "time") || filtered ? (
+                hideSelected && data.items.length > 0 ? (
+                  <button type="button" onClick={() => setHideSelected(false)} className="inline-flex min-h-11 items-center text-ui-label font-medium text-accent hover:underline lg:min-h-0">
+                    {t("显示精选条目", "Show Top Picks")}
+                  </button>
+                ) : (f.q && f.tab === "time") || filtered ? (
                   <span className="flex flex-wrap justify-center gap-x-5 gap-y-1">
                     {f.q && f.tab === "time" && (
                       <Link to={searchTabHref("relevance")} className="inline-flex min-h-11 items-center text-ui-label font-medium text-accent hover:underline lg:min-h-0 touch:min-h-11">
                         {t("试试“按相关度”，连正文一起搜", "Try “Most relevant” to search the full text too")}
                       </Link>
                     )}
-                    {/* The way out the text suggests, one press away. */}
                     {filtered && (
-                      <Link to={clearFilters} rel={clearFilters.includes("?") ? "nofollow" : undefined} className="inline-flex min-h-11 items-center text-ui-label font-medium text-accent hover:underline lg:min-h-0 touch:min-h-11">
-                        {t("去掉筛选", "Clear filters")}
+                      <Link to={clearFilters} rel={clearFilters.includes("?") ? "nofollow" : undefined} className="inline-flex h-9 items-center rounded-full border border-line bg-well px-4 text-ui-label text-ink hover:border-line-strong">
+                        {t("重置筛选", "Reset filters")}
                       </Link>
                     )}
                   </span>
                 ) : undefined
               }
             >
-              {f.q ? t("换个说法，或者去掉筛选再试。", "Try different keywords, or clear the filters.") : t("这个筛选下暂时没有内容。", "Nothing here with these filters yet.")}
+              {hideSelected && data.items.length > 0
+                ? t("关掉「隐藏精选」或翻到下一页继续查看。", "Turn off “Hide picks” or go to the next page.")
+                : f.q ? t("换个说法，或者去掉筛选再试。", "Try different keywords, or clear the filters.") : t("这个筛选下暂时没有内容。", "Nothing here with these filters yet.")}
             </EmptyState>
           </div>
         ) : (
-          <DayList items={data.items} todayCount={f.q ? null : data.todayCount} tagTopics={data.tagTopics} />
+          <DayList
+            items={visibleItems}
+            todayCount={f.q ? null : data.todayCount}
+            dayCounts={hideSelected ? undefined : data.dayCounts}
+            tagTopics={data.tagTopics}
+            headerAside={listControls}
+            compact={density === "compact"}
+            collapsibleDays
+          />
         )}
       </div>
       <Pagination page={data.page} pageCount={data.pageCount} href={(p) => pageHref(params, p)} />
       {data.page >= 50 && <p className="mt-4 text-center text-ui-caption text-ink-4">{t("最多提供 50 页，更早的内容请使用搜索或主题页。", "Only the first 50 pages are shown. For older news, use Search or Topics.")}</p>}
-    </div>
+    </ContentWidth>
   );
 }

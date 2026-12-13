@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { SiteContact } from "@aihot/contracts/site";
 import { ABOUT } from "@aihot/site";
+import { Sheet } from "../../components/ui/Sheet";
 import { Link } from "../../lib/link";
 import { reportClick } from "../../lib/clicks";
 import { useT } from "../../lib/i18n";
@@ -37,7 +38,7 @@ async function fetchContact(): Promise<SiteContact | null> {
 export const hasContactEntry = Boolean(ABOUT.maker && (ABOUT.maker.feishu || ABOUT.maker.wechat));
 
 /** Displays WeCom group and WeChat MP QR codes side-by-side inline with no click required. */
-export function InlineContactQr() {
+export function InlineContactQr({ wecomOnly = false }: { wecomOnly?: boolean }) {
   const t = useT();
   const maker = ABOUT.maker;
   const [contact, setContact] = useState<SiteContact | null>(cachedContact);
@@ -81,11 +82,11 @@ export function InlineContactQr() {
 
   const loading = !contact && !failed;
   const slots: QrSlot[] = [];
+  if (!wecomOnly && maker.wechat && (loading || (contact?.wechatQr && !broken.wechat))) {
+    slots.push({ key: "wechat", src: contact?.wechatQr ?? null, ...maker.wechat });
+  }
   if (maker.feishu && (loading || (contact?.feishuQr && !broken.wecom))) {
     slots.push({ key: "wecom", src: contact?.feishuQr ?? null, ...maker.feishu });
-  }
-  if (maker.wechat && (loading || (contact?.wechatQr && !broken.wechat))) {
-    slots.push({ key: "wechat", src: contact?.wechatQr ?? null, ...maker.wechat });
   }
 
   if (slots.length === 0) {
@@ -103,6 +104,13 @@ export function InlineContactQr() {
     );
   }
 
+  if (wecomOnly) {
+    const card = slots[0]!;
+    return <div className="mt-4 flex flex-col items-center gap-3">
+      {card.src ? <img src={card.src} alt="企业微信储能精选群二维码" width={208} height={208} className="size-52 rounded-md bg-white object-contain p-2" onLoad={() => markQrViewed("wecom")} onError={() => setBroken((prev) => ({ ...prev, wecom: true }))} /> : <p className="text-ui-label text-ink-3">正在加载二维码…</p>}
+      <p className="text-ui-caption text-ink-4">微信扫码或长按识别二维码</p>
+    </div>;
+  }
   return (
     <div className="mt-4">
       <div className={slots.length > 1 ? "grid grid-cols-2 gap-2.5 sm:gap-3.5" : "grid max-w-[340px] grid-cols-1"}>
@@ -142,4 +150,26 @@ export function InlineContactQr() {
       </p>
     </div>
   );
+}
+
+export function SubscribeDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  return <Sheet open={open} onClose={onClose} centered title="企业微信 · 储能精选群">
+    <div className="px-5 pb-5 text-center">
+      <p className="text-ui-label text-ink-3">每天 08:00 推纯文字晨报 · 禁广告不刷屏 · 同行交流</p>
+      {open && <InlineContactQr wecomOnly />}
+    </div>
+  </Sheet>;
+}
+
+export function SubscriptionBar({ showDaily = false }: { showDaily?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const t = useT();
+  return <div role="region" aria-label={t("日报订阅", "Daily subscription")} className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-well px-4 py-3 text-ui-label text-ink-2">
+    <span>{t("每天 08:00 同步纯文字储能晨报", "Plain-text storage briefing every day at 08:00")}</span>
+    <div className="flex flex-wrap items-center gap-3">
+      {hasContactEntry && <button type="button" onClick={() => { reportClick(showDaily ? "cta:item-join-open" : "cta:report-join-open"); setOpen(true); }} className="h-8 rounded-full border border-accent/40 bg-accent-soft px-3 font-medium text-accent hover:border-accent">订阅每日 08:00 日报</button>}
+      {showDaily && <Link to="/daily" className="text-accent hover:underline">{t("先读今日日报", "Read today's briefing")}</Link>}
+    </div>
+    <SubscribeDialog open={open} onClose={() => setOpen(false)} />
+  </div>;
 }

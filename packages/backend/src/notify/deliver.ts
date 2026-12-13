@@ -10,6 +10,7 @@ import { sql } from "../db.ts";
 import { postWebhook } from "./feishu.ts";
 import { postDingtalk } from "./dingtalk.ts";
 import { postWecom } from "./wecom.ts";
+import { dailyDigestContent, dailyFirstPublication } from "./daily-content.ts";
 import { selectedContent } from "./selected-content.ts";
 
 export interface DeliveryRequest {
@@ -91,9 +92,11 @@ export async function deliverContent(req: DeliveryRequest, now = new Date()): Pr
     // silence or correction reaches mirrors as well as the first group.
     const current = req.subjectKind === "selected" ? await selectedContent(req.subjectId, now) : null;
     if (current && current.status !== "ready") break;
+    const daily = req.subjectKind === "daily_report" ? await dailyDigestContent(req.subjectId) : null;
+    if (daily && daily.status !== "ready") break;
     const card = current?.card ?? req.card;
     const dingtalk = current?.dingtalk ?? req.dingtalk;
-    const wecom = current?.wecom ?? req.wecom;
+    const wecom = current?.wecom ?? daily?.wecom ?? req.wecom;
     const message = target.kind === "dingtalk_webhook" ? dingtalk : target.kind === "wecom_webhook" ? wecom : card;
     const claim = await sql.begin(async (tx) => {
       // Reserve a target in a short transaction: concurrent siblings must see each other's pending
@@ -152,13 +155,20 @@ export async function resendDelivery(id: number, version?: string): Promise<{ st
   if (current && (current.status !== "ready" || (d.enabled_at && current.article.discovered_at < d.enabled_at))) {
     throw new Conflict("这条内容已不再符合推送条件");
   }
-  const payload = current ? (d.kind === "dingtalk_webhook" ? current.dingtalk : d.kind === "wecom_webhook" ? current.wecom : current.card) : d.payload;
+  const daily = d.subject_kind === "daily_report" ? await dailyDigestContent(d.subject_id) : null;
+  if (daily) {
+    const issuedAt = daily.status === "ready" ? await dailyFirstPublication(d.subject_id) : null;
+    if (!issuedAt || (d.enabled_at && issuedAt < d.enabled_at)) throw new Conflict("这期日报已不再符合推送条件");
+  }
+  const payload = current ? (d.kind === "dingtalk_webhook" ? current.dingtalk : d.kind === "wecom_webhook" ? current.wecom : current.card) : daily?.wecom ?? d.payload;
   const url = d.config_ref ? credential("integrations", d.config_ref) : undefined;
   if (!url) throw new Error("webhook not configured");
   // Keep PostgreSQL's timestamp precision: a retry may already have failed again by the time this
   // update runs. Only the request that claims the version the operator read may send the card.
   const claimed = await sql`UPDATE deliveries SET status = 'sending', attempts = attempts + 1, payload = ${sql.json(payload as never)}, updated_at = now()
-    WHERE id = ${id} AND status IN ('unknown', 'failed') AND updated_at::text = ${version ?? d.version}`;
+    WHERE id = ${id} AND status IN ('unknown', 'failed') AND updated_at::text = ${version ?? d.version}
+      AND EXISTS (SELECT 1 FROM notify_targets t WHERE t.key = deliveries.target_key AND t.enabled
+        AND t.enabled_at IS NOT DISTINCT FROM ${d.enabled_at} AND t.kind = ${d.kind} AND t.config_ref IS NOT DISTINCT FROM ${d.config_ref})`;
   if (!claimed.count) throw new Conflict("这条投递已被其他操作处理，请刷新后重试");
   return sendDelivery(id, d.kind, url, payload);
 }

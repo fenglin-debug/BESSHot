@@ -1,3 +1,4 @@
+import { ContentWidth } from "../components/ui/ContentWidth";
 import { redirect, useLoaderData } from "react-router";
 import { HOME, SITE } from "@aihot/site";
 import { ENGLISH } from "@aihot/contracts/english";
@@ -6,11 +7,11 @@ import type { TimelineResponse } from "@aihot/contracts/site";
 import { displayTagIn } from "@aihot/contracts/taxonomy";
 import { cachedPage, loadOr404, pagePathname } from "../lib/api.server";
 import { pageReuse } from "../lib/page-reuse";
-import { filterKeep, filterParams, hasFeedFilters, itemListLd, listPath, pageMeta, readFilters, siteLd } from "../lib/seo";
+import { canonicalRegionAddress, filterKeep, filterParams, hasFeedFilters, itemListLd, listPath, pageMeta, readFilters, siteLd } from "../lib/seo";
 import type { Screen } from "../components/shell/screens";
 import { Timeline } from "../features/feed/Timeline";
 import { HotTopics } from "../features/feed/HotTopics";
-import { ActiveFilters, CategoryTabs, FeedBar, RegionTabs, SearchField, TagClear } from "../features/feed/Filters";
+import { ActiveFilters, FeedBar, RegionTabs, SearchField, TagClear } from "../features/feed/Filters";
 import { apiIn, L, localeOf, localizePath, translator, useLocale, useT } from "../lib/i18n";
 
 export const handle: Screen = { tab: "featured", name: L("精选", "Top Picks") };
@@ -19,6 +20,8 @@ export const { clientLoader, shouldRevalidate } = pageReuse<typeof loader>();
 
 export async function loader({ request }: Route.LoaderArgs) {
   const url = new URL(request.url);
+  const canonicalRegion = canonicalRegionAddress(url);
+  if (canonicalRegion) throw redirect(canonicalRegion, 308);
   const locale = localeOf(pagePathname(request));
   const q = url.searchParams.get("q");
   // Search lives on /all; keep the parameters so old links still land on results.
@@ -26,6 +29,8 @@ export async function loader({ request }: Route.LoaderArgs) {
   const filters = readFilters(url.searchParams);
   const upstream = new Headers();
   const data = await loadOr404<TimelineResponse>(listPath(apiIn("/timeline", locale), filterParams(filters)), { responseHeaders: upstream, signal: request.signal });
+  if (filters.region && (data.filters.region !== filters.region || data.cards.some(c => c.item.region !== filters.region)))
+    throw new Response("Region data is out of sync", { status: 502 });
   // A minute at most, here and on /all: new selections must not wait longer at the edge or in a browser.
   return cachedPage(60, { data, filters }, upstream);
 }
@@ -34,7 +39,7 @@ export function meta({ loaderData, location }: Route.MetaArgs) {
   const locale = localeOf(location.pathname);
   const t = translator(locale);
   const path = listPath("/", loaderData ? filterParams(loaderData.filters) : {});
-  const titles = loaderData?.data.cards.map((c) => c.item.title) ?? [];
+  const titles = loaderData?.data.cards.map((c) => c.coverage?.title ?? c.item.title) ?? [];
   const jsonLd = path === "/" ? [...siteLd(locale), itemListLd("/", t("精选", "Top Picks"), titles, locale)] : undefined;
   const tags = pageMeta({ locale, path, noindex: hasFeedFilters(loaderData?.filters), jsonLd });
   // Webmaster platforms look for their verification tag on the (Chinese) home page only.
@@ -48,7 +53,7 @@ export default function Home() {
   const locale = useLocale();
   const shownTag = filters.tag ? displayTagIn(filters.tag, locale) : null;
   return (
-    <div className="pb-6">
+    <ContentWidth className="pb-6">
       {/* Phones: the bar (精选 | 全部, filter, search), the filter in use, today's hot topics, the feed. */}
       <FeedBar base="/" category={filters.category} channel={filters.channel} region={filters.region ?? null} />
       <ActiveFilters base="/" category={filters.category} channel={filters.channel} tag={filters.tag} region={filters.region ?? null} />
@@ -67,17 +72,14 @@ export default function Home() {
           <span>{t(HOME.summary, ENGLISH?.description ?? HOME.summary)}</span>
         </p>
       )}
-      <div className="mb-5 mt-4 hidden flex-col gap-2.5 lg:flex">
-        <div className="flex items-center justify-between gap-4">
-          <CategoryTabs base="/" category={filters.category} channel={filters.channel} layoutId="home-cat-desk" className="min-w-0" />
-          <SearchField keep={filterKeep(filters)} />
-        </div>
-        <RegionTabs base="/" region={filters.region ?? null} layoutId="home-region-desk" className="min-w-0" />
+      <div className="mb-5 mt-4 hidden items-center justify-between gap-3 lg:flex">
+        <RegionTabs base="/" region={filters.region ?? null} layoutId="home-region-desk" showLabel={false} className="min-w-0" />
+        <SearchField keep={filterKeep(filters)} className="lg:w-56" />
       </div>
 
       {data.hot && <HotTopics entries={data.hot} />}
 
       <Timeline initial={data} filters={data.filters} />
-    </div>
+    </ContentWidth>
   );
 }

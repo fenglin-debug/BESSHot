@@ -50,7 +50,9 @@ export interface AnalyzeInputArticle {
   translationZh?: string | null;
 }
 
-export async function loadAnalyzeInput(articleId: string): Promise<AnalyzeInputArticle | null> {
+export type ExpectedAnalysis = { revision: number; attemptTag: string | null };
+
+export async function loadAnalyzeInput(articleId: string, expected?: ExpectedAnalysis): Promise<AnalyzeInputArticle | null> {
   const review = Boolean(editorialPolicy().reviewAnalysis);
   const [row] = await sql<{
     id: string; revision: number; title: string; url: string; author: string | null; published_at: Date | null; publication_time: string | null; discovered_at: Date;
@@ -64,7 +66,8 @@ export async function loadAnalyzeInput(articleId: string): Promise<AnalyzeInputA
            tr.body_text AS translation_zh
     FROM articles a JOIN sources s ON s.id = a.source_id
     LEFT JOIN translations tr ON tr.article_id = a.id AND tr.lang = 'zh' AND tr.revision >= a.revision
-    WHERE a.id = ${articleId}`;
+    WHERE a.id = ${articleId}
+      ${expected ? sql`AND a.revision = ${expected.revision} AND a.processing_attempt_tag IS NOT DISTINCT FROM ${expected.attemptTag}` : sql``}`;
   if (!row) return null;
   return {
     id: row.id, revision: row.revision, title: row.title, url: row.url, author: row.author, publishedAt: row.published_at, publicationTime: row.publication_time, discoveredAt: row.discovered_at,

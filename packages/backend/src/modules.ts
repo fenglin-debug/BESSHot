@@ -4,7 +4,6 @@
 // engine's own tests. Each socket names the engine file that reads it.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { WorkOptions } from "pg-boss";
-import type { z } from "zod";
 import type { MentionTarget } from "@aihot/contracts/mentions";
 import type { Brand } from "@aihot/contracts/site";
 import type { Db } from "./db.ts";
@@ -18,7 +17,7 @@ import type { Topic, TopicMember } from "./publication/topics.ts";
 export interface Scheduled {
   name: string;
   cron: string;
-  run: () => Promise<unknown>;
+  run: (signal?: AbortSignal) => Promise<unknown>;
   missed?: "skip" | "once";
   /** Read when the worker starts, after the modules are installed: false removes the schedule and its execution queue; run history remains. */
   when?: () => boolean;
@@ -32,51 +31,6 @@ export interface ModelStep {
   purposes: string[];
   /** The step needs a model that reads images. */
   vision?: boolean;
-}
-
-/**
- * Something Agents can ask: an address under /api/v1/agent (routes/agent.ts) and an MCP tool with the
- * same answer (routes/mcp.ts), named in the guide (publication/agent.ts) and in llms.txt.
- */
-export interface AgentAbility {
-  /** Address under /api/v1/agent: "/status". */
-  path: string;
-  /** Named in the guide's first sentence, after the engine's abilities: "服务状态". */
-  title: string;
-  /** The guide's table row: what the user wants to know. */
-  ask: string;
-  /** The Markdown answer. */
-  answer: () => Promise<string>;
-  etagPrefix: string;
-  cacheControl: string;
-  mcp: {
-    /** The tool name after the site's prefix: "get_status". */
-    tool: string;
-    /** What the server's instructions say it is for: "for service status". */
-    use: string;
-    description: string;
-    input: z.ZodObject;
-    /** The text (the same answer) and the structured content. */
-    run: (args: Record<string, unknown>) => Promise<{ text: string; structured: Record<string, unknown> }>;
-  };
-}
-
-/** Lines of /llms.txt (publication/llms.ts), each placed in its section. */
-export interface LlmsLines {
-  /** The public API list, after the engine's news endpoints. */
-  api?: string[];
-  /** Polling rhythm, a clause each, before the RSS one ("X 每 10 分钟读一次 …；"). */
-  pace?: string[];
-  /** The site's main pages, after the topics. */
-  pages?: string[];
-  /** What the topics section's opening sentence goes on to say about the topic pages, a clause each after "；". */
-  topics?: string[];
-  /** Sentences after the access section's opening one. */
-  access?: string[];
-  /** Its clients built on the Agent guide, by name: the guide's line says Agents without them read it, and that they read it too. */
-  guideClients?: string[];
-  /** Ways in of its own beside MCP, RSS and the API, a line each after the guide's. */
-  ways?: string[];
 }
 
 /**
@@ -126,8 +80,7 @@ export interface EngineHooks {
   /** The api answered a request. Never awaited and must not throw. */
   requestAnswered: (req: FastifyRequest, reply: FastifyReply, path: string) => void;
   /**
-   * A public exit took a client's request: "rss" (routes/feeds.ts, a feed is sent), "mcp" (routes/mcp.ts,
-   * past its host and origin checks) or a module's own. Never awaited and must not throw.
+   * A public exit took a client's request. Never awaited and must not throw.
    */
   exitServed: (exit: string, req: FastifyRequest) => void;
 }
@@ -177,14 +130,6 @@ export interface ServerModule {
   independentSelectedEchoes?: Readonly<Record<string, string>>;
   /** Its HTTP routes, and hooks on the app such as what to flush when it closes, registered before the engine's v1 fallbacks (apps/api/src/app.ts). */
   http?: (app: FastifyInstance) => void;
-  agent?: {
-    abilities?: AgentAbility[];
-    /** Questions answered by a web page's Markdown representation, without an MCP tool. */
-    pages?: Array<{ ask: string; where: string }>;
-    /** The guide's "请求" list (how to ask), after the engine's first entry. */
-    requests?: string[];
-  };
-  llms?: () => Promise<LlmsLines> | LlmsLines;
   sitemap?: {
     /** The XML lists URLs and dates. Change notifications also need content revisions. */
     entries?: (withRevisions: boolean) => Promise<SitemapEntry[]>;
@@ -285,8 +230,6 @@ export function installModules(modules: readonly ServerModule[]): void {
   if (modules.filter((m) => m.admin).length > 1) throw new Error("Only one module may provide admin identity");
   if (modules.filter((m) => m.editorial).length > 1) throw new Error("Only one module may provide editorial policy");
   assertUniqueKeys("name", modules.map((m) => [m.name, m.name] as const));
-  assertUniqueKeys("agent path", modules.flatMap((m) => (m.agent?.abilities ?? []).map((a) => [a.path, m.name] as const)));
-  assertUniqueKeys("MCP tool", modules.flatMap((m) => (m.agent?.abilities ?? []).map((a) => [a.mcp.tool, m.name] as const)));
   assertUniqueKeys("model step", modules.flatMap((m) => Object.keys(m.models ?? {}).map((k) => [k, m.name] as const)));
   assertUniqueKeys("provider", modules.flatMap((m) => Object.keys(m.providers ?? {}).map((k) => [k, m.name] as const)));
   assertUniqueKeys("source use", modules.flatMap((m) => Object.keys(m.sourceUses ?? {}).map((k) => [k, m.name] as const)));

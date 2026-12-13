@@ -1,10 +1,12 @@
 // Public vocabularies shared by the website, the API and the worker. The categories themselves belong to
 // the industry pack (industry/taxonomy.ts); their keys are external identities (URLs, API, RSS) and never change.
-// How the public API, RSS and MCP differ from the website is the site's (site/site.ts PUBLIC_CATEGORIES).
-import { CATEGORIES, TAG_DISPLAY } from "@aihot/industry/taxonomy";
+// How the public API and RSS differ from the website is the site's (site/site.ts PUBLIC_CATEGORIES).
+import { COUNTRY_TO_REGION, COUNTRIES, normalizeCountry, regionOfCountry, REGIONS, REGION_FILTER_KEYS, REGION_EN, legacyRegion, type Region, type PublicationRegion } from "@aihot/industry/countries";
+export { COUNTRY_TO_REGION, COUNTRIES, normalizeCountry, regionOfCountry, REGIONS, REGION_FILTER_KEYS, isPublicationRegion } from "@aihot/industry/countries";
+import { CATEGORIES, FEED_FACETS, REGION_TAGS, TAG_DISPLAY } from "@aihot/industry/taxonomy";
 import { CATEGORY_EN, TAG_EN, TOPIC_EN } from "@aihot/industry/english";
 import { PUBLIC_CATEGORIES } from "@aihot/site";
-import { L, type Locale, type Phrase } from "./i18n.ts";
+import { L, type Locale } from "./i18n.ts";
 
 type Category = (typeof CATEGORIES)[number];
 
@@ -17,7 +19,7 @@ export const CATEGORY_LABELS = Object.fromEntries(CATEGORIES.map((c) => [c.key, 
 const MERGE: Partial<Record<string, string>> = PUBLIC_CATEGORIES.merge;
 const FEED_LABELS: Partial<Record<string, string>> = PUBLIC_CATEGORIES.feedLabels;
 
-/** The categories the public API, RSS and MCP know: a merged category is published as the one it joins. */
+/** The categories the public API and RSS know: a merged category is published as the one it joins. */
 export type PublicApiCategoryKey = Exclude<CategoryKey, keyof typeof PUBLIC_CATEGORIES.merge>;
 export const PUBLIC_API_CATEGORY_KEYS = CATEGORIES.filter((c) => !Object.hasOwn(MERGE, c.key)).map((c) => c.key) as unknown as readonly [PublicApiCategoryKey, ...PublicApiCategoryKey[]];
 
@@ -51,27 +53,47 @@ export function isChannelKey(value: unknown): value is ChannelKey {
   return typeof value === "string" && (CHANNEL_KEYS as readonly string[]).includes(value);
 }
 
-/** Reader-facing region filters and the underlying article tags each matches. */
-export const REGION_FILTERS = [
-  { key: "europe", label: L("欧洲", "Europe"), tags: ["欧洲", "英国"] },
-  { key: "north-america", label: L("北美", "North America"), tags: ["美国", "北美"] },
-  { key: "south-america", label: L("南美", "South America"), tags: ["拉美", "南美"] },
-  { key: "middle-east", label: L("中东", "Middle East"), tags: ["中东"] },
-  { key: "australia", label: L("澳洲", "Australia"), tags: ["澳大利亚", "澳洲"] },
-  { key: "southeast-asia", label: L("东南亚", "Southeast Asia"), tags: ["东南亚"] },
-] as const satisfies ReadonlyArray<{ key: string; label: Phrase; tags: readonly [string, ...string[]] }>;
+export { FEED_FACETS };
 
-export type RegionFilterKey = (typeof REGION_FILTERS)[number]["key"];
-export const REGION_FILTER_KEYS = REGION_FILTERS.map((r) => r.key) as unknown as readonly [RegionFilterKey, ...RegionFilterKey[]];
+export type FeedFacet = keyof typeof FEED_FACETS;
+export type FeedFacetKey<F extends FeedFacet> = (typeof FEED_FACETS)[F][number]["key"];
+export type FeedFacets = { [F in FeedFacet]?: FeedFacetKey<F> | null };
 
-const REGION_FILTER_BY_KEY = Object.fromEntries(REGION_FILTERS.map((r) => [r.key, r])) as Record<RegionFilterKey, (typeof REGION_FILTERS)[number]>;
+export function isFeedFacetKey<F extends FeedFacet>(facet: F, key: string | null | undefined): key is FeedFacetKey<F> {
+  return feedFacet(facet, key) !== undefined;
+}
 
+export function feedFacet<F extends FeedFacet>(facet: F, key: string | null | undefined) {
+  return FEED_FACETS[facet].find((option) => option.key === key);
+}
+
+/** The filter keys are the stored Chinese region values, not another set of aliases. */
+export const REGION_FILTERS = REGION_FILTER_KEYS.map(key => ({
+  key, label: L(key, REGION_EN[key]), tags: COUNTRIES.filter(c => COUNTRY_TO_REGION[c] === key),
+}));
+export type RegionFilterKey = Region;
+const REGION_FILTER_BY_KEY = Object.fromEntries(REGION_FILTERS.map(r => [r.key, r])) as Record<Region, (typeof REGION_FILTERS)[number]>;
 export function isRegionFilterKey(value: unknown): value is RegionFilterKey {
-  return typeof value === "string" && Object.hasOwn(REGION_FILTER_BY_KEY, value);
+  return REGION_FILTER_KEYS.some(region => region === value);
+}
+export function normalizeRegionFilter(value: unknown): RegionFilterKey | null {
+  return isRegionFilterKey(value) ? value : null;
 }
 
 export function regionFilterTags(key: RegionFilterKey): readonly string[] {
   return REGION_FILTER_BY_KEY[key].tags;
+}
+
+export function geographicTags(country: unknown, region: PublicationRegion | null = regionOfCountry(country)): string[] {
+  return region && region !== REGIONS.GLOBAL ? [...(normalizeCountry(country) && normalizeCountry(country) !== "全球" ? [String(country)] : []), region] : [];
+}
+/** One country and its derived geographic topic label; old model geography cannot survive a reprojection. */
+export function withGeographicTags(tags: readonly string[], country: unknown, region: PublicationRegion | null = regionOfCountry(country)): string[] {
+  const obsolete = new Set<string>([...REGION_TAGS, ...Object.values(REGIONS), "南美", "澳洲", "东南亚"]);
+  return [...new Set([...tags.filter(t => !obsolete.has(t) && !normalizeCountry(t) && !legacyRegion(t)), ...geographicTags(country, region)])];
+}
+export function regionsForTags(tags: readonly string[]): RegionFilterKey[] {
+  return [...new Set(tags.flatMap((tag) => { const region = regionOfCountry(tag); return region ? [region] : []; }))];
 }
 
 /** Reader-facing display label for an article tag; null hides internal-only tags from public cards and chips. */

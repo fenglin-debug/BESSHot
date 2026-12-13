@@ -9,7 +9,7 @@ import { useStar } from "../feed/parts";
 import type { FeedItemSummary } from "@aihot/contracts/site";
 import { useT } from "../../lib/i18n";
 
-type Starrable = Pick<FeedItemSummary, "id" | "title" | "summary" | "source" | "publishedAt" | "score" | "selected">;
+type Starrable = Pick<FeedItemSummary, "id" | "title" | "summary" | "source" | "publishedAt" | "country" | "region" | "tags" | "score" | "selected">;
 
 /** WeChat's in-app browser cannot save downloads: there the article's Markdown is copied and the poster long-pressed instead. */
 export function inWeChat(): boolean {

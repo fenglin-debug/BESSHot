@@ -22,7 +22,7 @@ export const EDITION_WHEN = {
 };
 
 export const SITE = {
-  /** 站名：导航、页面标题、分享图、RSS、MCP、后台都用它。 */
+  /** 站名：导航、页面标题、分享图、RSS、后台都用它。 */
   name: "BESSHot",
   /**
    * 行业词：拼进默认说法里，比如“储能日报”“储能动态”。
@@ -39,10 +39,8 @@ export const SITE = {
   feedbackLead: "发现 bug、想要的功能、看不顺眼的地方，都可以告诉我们。",
   /** 反馈表单邮箱框里的提示。 */
   feedbackEmailHint: "留下邮箱，我们可以回信联系你",
-  /** 一句话介绍：搜索引擎、分享卡片、RSS、llms.txt 会用。 */
+  /** 一句话介绍：搜索引擎、分享卡片、RSS 会用。 */
   description: `盯住海外储能政策、招标、项目与产业链信源，用模型摘要、打分、精选，把同一件事的多篇报道归到一起，${EDITION_WHEN.daily} 出一份日报。`,
-  /** llms.txt 里一句话介绍下面的一段详细介绍（选填）。 */
-  llmsIntro: null as string | null,
   /** 一行小字：分享图、海报下方。 */
   tagline: "值得关注的储能动态",
   /** 搜索引擎读到的关键词（首页结构化数据）。 */
@@ -61,16 +59,16 @@ export const SITE = {
   /** 标准图标（favicon.ico、icon.png、icon-192.png、apple-icon.png、logo.svg）以外也放在网站根目录的图标，site/brand/ 里的文件名（选填）；manifest.webmanifest 或外站引用了它们时用。 */
   rootIcons: [] as string[],
   /**
-   * MCP 工具名的前缀（小写字母、数字、下划线），工具会叫 besshot_get_latest、besshot_search……
+   * 导出文件名前缀
    * 已经有人接入后就不要再改。
    */
-  mcpPrefix: "besshot",
+  filePrefix: "besshot",
   /**
-   * 公开接口（MCP、OpenAPI、llms.txt）的版本号，只升不降。
+   * 公开 API 的版本号，只升不降。
    * 改了接口里已有的字段或含义时升主版本，并在部署说明里写清。
    */
   interfaceVersion: "4.0.0",
-  /** 对外联系邮箱（选填）：llms.txt 和给 Agent 的使用说明里会写。 */
+  /** 对外联系邮箱（选填）。 */
   contactEmail: null as string | null,
   /** 关于页底部的一行小字（选填）。 */
   footerNote: "由开源热点框架驱动",
@@ -105,26 +103,17 @@ export const POLICY = {
   terms: {
     /** 页面名：导航、页脚、页面标题都用它。 */
     name: "使用规则",
-    description: "本站网页、RSS、公开 API 与 MCP 的使用规则。",
-    /** llms.txt 里对这一页的一句说明（选填）。 */
-    covers: null as string | null,
-    /** Agent 接入页的 RSS、API 两栏各自提醒的使用规则（选填）。 */
-    notes: null as null | { rss: string; api: string },
+    description: "本站网页、RSS、公开 API 的使用规则。",
+      covers: null as string | null,
     /**
-     * 讲清哪些用途要先取得授权的话（选填）：llms 接在 llms.txt“使用说明”的版权说明后面，
-     * agent 写在给 Agent 的使用说明“使用规则”一节的开头。
-     */
-    license: null as null | { llms: string; agent: string },
-    /**
-     * 公开 API、RSS 和 OpenAPI 文件声明使用规则的响应头（选填）：原样附上，再加一个指向这一页的
+     * 公开 API、RSS声明使用规则的响应头（选填）：原样附上，再加一个指向这一页的
      * Link 头（rel="terms-of-service"）；浏览器里的调用方也读得到它们。
      */
     headers: null as null | Record<string, string>,
   },
   privacy: {
     description: "本站如何处理浏览器本地数据、反馈资料与访问日志。",
-    /** llms.txt 里对这一页的一句说明（选填）。 */
-    covers: null as string | null,
+      covers: null as string | null,
   },
   /**
    * X 帖子本身的文字和图片算不算全文：算的话，只在这篇允许站内全文时显示（信源允许全文、正文也取到了）；
@@ -141,11 +130,17 @@ export const NAV = {
   hidden: ["/hot", "/topics"] as Array<"/hot" | "/topics">,
 };
 
+/** 功能开关：默认关闭的模块仅隐藏前台入口与路由，保留数据库表与源码以便日后恢复。 */
+const envEnabled = (key: string) => typeof process !== "undefined" && process.env?.[key] === "true";
+export const FEATURES = {
+  projectTracker: envEnabled("ENABLE_PROJECT_TRACKER"),
+} as const;
+
 /** 条目卡片和详情页上的几处说法和显示。 */
 export const ITEM_COPY = {
   /** 模型写的那句理由叫什么：卡片、详情页、Markdown 导出、给 Agent 的回答和群推送都用它。 */
-  reasonLabel: "推荐理由",
-  /** 读者在网页和分享图上看不看得到 AI 评分。只管显示：公开 API 和 MCP 的数据照样带 score，后台照常显示。 */
+  reasonLabel: "核心要点",
+  /** 读者在网页和分享图上看不看得到 评分。只管显示：公开 API 的数据照样带 score，后台照常显示。 */
   showScore: true,
 };
 
@@ -173,7 +168,7 @@ export const ABOUT = {
     collect: "盯住海外储能官方公告、行业媒体与招标门户，更新越勤的源抓得越勤，最快 15 分钟检查一次。",
     store: "抓到的动态都会存档归类，同一件事的多篇报道自动归并，按欧洲、北美、南美、中东、澳洲、东南亚等区域和分类方便随时检索。",
     select: `模型先判断是不是储能行业的事、有没有实质信息，再提炼中文标题、摘要和${ITEM_COPY.reasonLabel}；营销软文和重复转发进不来，重点海外项目与招标也会汇总到「项目跟踪」持续核验。`,
-    publish: `${EDITION_WHEN.daily} 出日报，${EDITION_WHEN.weekly} 出周报，${EDITION_WHEN.monthly} 出月报；支持一键复制群简报、生成分享海报、企业微信群同步，也可通过 RSS、API 和 MCP 接入。`,
+    publish: `${EDITION_WHEN.daily} 出日报，${EDITION_WHEN.weekly} 出周报，${EDITION_WHEN.monthly} 出月报；支持一键复制群简报、生成分享海报、企业微信群同步，也可通过 RSS 和 API 接入。`,
   },
   /**
    * 作者块（选填），null 就不显示。
@@ -182,9 +177,9 @@ export const ABOUT = {
    */
   maker: {
     name: "风林",
-    greeting: ["借着卡兹克“巨人”的肩膀，我做了一个储能热点站，帮助储能的朋友快速高效的找到行业机会。"],
-    wechat: { kind: "微信公众号", title: "风林手记", note: "立足储能，沉淀有用的东西" },
-    feishu: { kind: "企业微信", title: "储能精选群", note: "每天精选几条到微信群里" },
+    greeting: ["做过储能系统集成，平时也在一线跑海外储能业务。自己每天要翻大量英文招标与政策消息，干脆做成公开站，帮做开发、售前、采购和投资的同行省点时间。"],
+    wechat: { kind: "微信公众号", title: "风林手记", note: "深度拆解海外储能招标机制、电价测算与项目复盘。" },
+    feishu: { kind: "企业微信", title: "储能精选群", note: "每天 08:00 推纯文字晨报 · 禁广告不刷屏 · 同行交流。" },
   } as null | {
     name: string;
     avatarSourceId?: string | null;
@@ -208,19 +203,13 @@ export const ADMIN = {
   budgetNote: null as string | null,
 };
 
-/** Agent 接入页的示例。 */
-export const AGENT = {
-  /** MCP 工具表里“搜索”一行：能搜什么、可以怎么问。 */
-  search: { scope: "按公司、机构、市场或项目搜最近 7 天", ask: "这家公司或市场最近有什么动态？" },
-};
-
 /** 日报、周报、月报版面上的说法。 */
 export const REPORTS = {
   /** 报头下面的出版者一行。 */
   imprint: SITE.name.toUpperCase(),
   /** 报头旁边的一个词。 */
   motto: "储能行业" as string,
-  /** 每种报告页面的描述（搜索结果、分享卡片），不带句号；llms.txt 介绍周报、月报时也用它。 */
+  /** 每种报告页面的描述（搜索结果、分享卡片），不带句号。 */
   descriptions: {
     daily: `${SITE.name} ${subjectAfter(`${EDITION_WHEN.daily}（北京时间）发布的`, "行业精编日报")}`,
     weekly: subjectAfter("每周", "行业综合回顾"),
@@ -275,14 +264,13 @@ export const CARDS: Record<string, { kicker: string; title: string; subtitle: st
   weekly: { kicker: withSubject("周报"), title: `一周${REPORTS.entry.noun}，一次看清`, subtitle: "本周的主线、重要发布与值得回看的讨论。" },
   monthly: { kicker: withSubject("月报"), title: "一个月的变化", subtitle: "月度主线与关键事件回顾。" },
   about: { kicker: "关于", title: `关于 ${SITE.name}`, subtitle: SITE.description },
-  terms: { kicker: "使用规则", title: `${SITE.name} 使用规则`, subtitle: "网页、API、RSS 与 MCP 的使用范围。" },
+  terms: { kicker: "使用规则", title: `${SITE.name} 使用规则`, subtitle: "网页、API、RSS 的使用范围。" },
   privacy: { kicker: "隐私说明", title: `${SITE.name} 隐私说明`, subtitle: "访问日志、浏览器本地数据与反馈资料的处理方式。" },
   changelog: { kicker: "更新日志", title: `${SITE.name} 更新日志`, subtitle: "功能更新、优化、公告与下线记录。" },
   feedback: { kicker: "反馈", title: "告诉我们哪里可以更好", subtitle: "内容、功能、接入，或来源方的更正与下架请求。" },
-  agent: { kicker: "Agent 接入", title: `把 ${SITE.name} 接进你的 Agent`, subtitle: "MCP、RSS、API 三种方式，匿名只读，无需 API Key。" },
 };
 
-/** 公开接口的访问约定里随部署而变的几处：给 Agent 的使用说明、llms.txt 会写。 */
+/** 公开接口的访问约定里随部署而变的几处：公开接口使用。 */
 export const ACCESS = {
   /** 同一 IP 每分钟大约能请求多少次，超过会收到 429 并带 Retry-After（选填，由部署的反向代理限流）；null 表示不限流，说明里不提。 */
   ratePerMinute: null as number | null,
@@ -326,7 +314,7 @@ export const FEED_COPY = {
 };
 
 /**
- * 公开接口（API、RSS、MCP）里和网页不同的类别（选填）。上线后不要改：接口参数和订阅地址里有类别的 key。
+ * 公开接口（API、RSS）里和网页不同的类别（选填）。上线后不要改：接口参数和订阅地址里有类别的 key。
  * merge：并进另一类发布的类别，key 是行业包里的类别，值是它并进的类别（公开接口比网页少一类时用）；
  * feedLabels：分类 RSS 标题里的名字，替换行业包里的 feedLabel（并进了别的类别时，名字常常也要跟着改）。
  */
@@ -361,8 +349,6 @@ export const SEO_TITLES = {
   hot: `${withSubject("热点榜")}：今日热门事件排行`,
   /** 全部动态（/all），不含搜索和筛选结果。 */
   all: `${subjectAfter("最新", "动态")}：实时更新`,
-  /** Agent 接入页（/agent）。 */
-  agent: `${withSubject("资讯")} API、MCP 与 RSS：接进你的 Agent`,
   /** 关于页（/about）的完整标题，已含站名。 */
   about: `关于 ${SITE.name}：${SITE.tagline}`,
   /** 日报、周报、月报的最新一期（/daily、/weekly、/monthly）；date 是这一期的日期：“11月7日”“10月26日—11月1日”“2026年10月”。 */

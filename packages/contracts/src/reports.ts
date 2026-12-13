@@ -1,3 +1,5 @@
+import type { PublicationRegion } from "@aihot/industry/countries";
+import type { CardTagKey } from "./card-tags.ts";
 // Daily, weekly and monthly report contract: kinds, calendar validation, names, date labels and DTOs.
 import type { MentionTarget } from "./mentions.ts";
 import { isoWeekRange, isValidDate, longDateEn, monthDay, monthDayEn, monthRange } from "./time.ts";
@@ -37,6 +39,13 @@ export function reportDateLabelEn(kind: ReportKind, key: string): string {
 }
 
 export interface ReportCitation {
+  thumbnailUrl?: string;
+  country?: string | null;
+  region: PublicationRegion | null;
+  coverageKey?: string | null;
+  factId?: number | null;
+  tags?: string[];
+  cardTagKeys?: CardTagKey[];
   itemId: string | null;
   title: string;
   summary: string | null;

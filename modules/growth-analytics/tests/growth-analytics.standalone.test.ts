@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
+import { config } from "@aihot/backend/config";
 import { migrationPlan } from "../../../scripts/migration-safety.ts";
 import { BoundedRateLimiter, growthEventSchema } from "../api/routes.ts";
 import { GrowthAggregator } from "../backend/aggregator.ts";
@@ -138,7 +139,6 @@ test("channel attribution and content group classification normalize UTM, referr
   assert.equal(classifyContentGroup("/topics/europe"), "topic");
   assert.equal(classifyContentGroup("/tracker"), "tracker");
   assert.equal(classifyContentGroup("/about"), "about");
-  assert.equal(classifyContentGroup("/agent"), "agent");
   assert.equal(classifyContentGroup("/all"), "all");
   assert.equal(classifyContentGroup("/hot"), "hot");
   assert.equal(classifyContentGroup("/changelog"), "other");
@@ -146,8 +146,7 @@ test("channel attribution and content group classification normalize UTM, referr
   // Machine paths
   assert.equal(classifyMachineContentGroup("rss", "/feed/daily.xml"), "daily");
   assert.equal(classifyMachineContentGroup("rss", "/feed/category/policy.xml"), "topic");
-  assert.equal(classifyMachineContentGroup("mcp", "/api/mcp"), "agent");
-  assert.equal(classifyMachineContentGroup("agent_md", "/api/v1/agent/projects"), "tracker");
+  assert.equal(classifyMachineContentGroup("markdown", "/items/foo/markdown"), "item");
   assert.equal(classifyMachineContentGroup("v1_api", "/api/v1/items"), "all");
 });
 
@@ -236,8 +235,8 @@ test("Zod schema and BoundedRateLimiter enforce strict validation and bounded fl
   assert.equal(growthEventSchema.safeParse({
     category: "machine",
     channel: "machine",
-    contentGroup: "agent",
-    action: "mcp",
+    contentGroup: "home",
+    action: "rss",
   }).success, false);
 
   // Unknown properties, invalid action prefixes, and unsafe channels are rejected
@@ -297,6 +296,8 @@ test("HTTP ingestion, machine exit hooks, Fastify onClose flush, and summary iso
   const app = Fastify();
   serverMod.http?.(app);
   await app.ready();
+  const origin = new URL(config.siteUrl).origin;
+  const browserHeaders = { "user-agent": "Mozilla/5.0 Chrome/145 Safari/537.36", origin, referer: origin + "/daily", "sec-fetch-site": "same-origin" };
 
   // Human visit + modal open + WeCom QR shown (strictly separate!) + WeChat QR shown + copy brief
   const events = [
@@ -306,11 +307,18 @@ test("HTTP ingestion, machine exit hooks, Fastify onClose flush, and summary iso
     { category: "action", channel: "linkedin", contentGroup: "daily", action: "cta:qr-wecom-view" },
     { category: "action", channel: "copy_brief", contentGroup: "item", action: "cta:item-join-open" },
   ];
+  // A JS-running crawler and a non-page report must not pollute human metrics.
+  for (const headers of [
+    { ...browserHeaders, "user-agent": "Mozilla/5.0 meta-webindexer/1.1", "x-real-ip": "198.51.100.10" },
+    { ...browserHeaders, referer: origin + "/admin", "x-real-ip": "198.51.100.10" },
+  ]) {
+    assert.equal((await app.inject({ method: "POST", url: "/api/growth/event", headers, payload: events[0] })).statusCode, 204);
+  }
   for (const payload of events) {
     const res = await app.inject({
       method: "POST",
       url: "/api/growth/event",
-      headers: { "x-real-ip": "198.51.100.10" },
+      headers: { ...browserHeaders, "x-real-ip": "198.51.100.10" },
       payload,
     });
     assert.equal(res.statusCode, 204);
@@ -321,7 +329,7 @@ test("HTTP ingestion, machine exit hooks, Fastify onClose flush, and summary iso
   const limited = await app.inject({
     method: "POST",
     url: "/api/growth/event",
-    headers: { "x-real-ip": "198.51.100.10" },
+    headers: { ...browserHeaders, "x-real-ip": "198.51.100.10" },
     payload: events[0],
   });
   assert.equal(limited.statusCode, 429);
@@ -331,15 +339,15 @@ test("HTTP ingestion, machine exit hooks, Fastify onClose flush, and summary iso
   const invalid = await app.inject({
     method: "POST",
     url: "/api/growth/event",
-    headers: { "x-real-ip": "198.51.100.11" },
-    payload: { category: "machine", channel: "machine", contentGroup: "agent", action: "mcp" },
+    headers: { ...browserHeaders, "x-real-ip": "198.51.100.11" },
+    payload: { category: "machine", channel: "machine", contentGroup: "home", action: "rss" },
   });
   assert.equal(invalid.statusCode, 400);
 
   const valid2 = await app.inject({
     method: "POST",
     url: "/api/growth/event",
-    headers: { "x-real-ip": "198.51.100.11" },
+    headers: { ...browserHeaders, "x-real-ip": "198.51.100.11" },
     payload: { category: "action", channel: "copy_brief", contentGroup: "daily", action: "share:report-copy-brief" },
   });
   assert.equal(valid2.statusCode, 204);
@@ -347,7 +355,7 @@ test("HTTP ingestion, machine exit hooks, Fastify onClose flush, and summary iso
   const valid3 = await app.inject({
     method: "POST",
     url: "/api/growth/event",
-    headers: { "x-real-ip": "198.51.100.11" },
+    headers: { ...browserHeaders, "x-real-ip": "198.51.100.11" },
     payload: { category: "action", channel: "direct", contentGroup: "daily", action: "cta:qr-wechat-view" },
   });
   assert.equal(valid3.statusCode, 204);
@@ -355,18 +363,17 @@ test("HTTP ingestion, machine exit hooks, Fastify onClose flush, and summary iso
   const valid4 = await app.inject({
     method: "POST",
     url: "/api/growth/event",
-    headers: { "x-real-ip": "198.51.100.11" },
+    headers: { ...browserHeaders, "x-real-ip": "198.51.100.11" },
     payload: { category: "action", channel: "direct", contentGroup: "tracker", action: "tracker:evidence-click" },
   });
   assert.equal(valid4.statusCode, 204);
 
   // Machine exits via exitServed and requestAnswered
   serverMod.on?.exitServed?.("rss", { raw: { url: "/feed/daily.xml?utm_source=feedly" }, headers: {} } as unknown as FastifyRequest);
-  serverMod.on?.exitServed?.("mcp", { raw: { url: "/api/mcp" }, headers: {} } as unknown as FastifyRequest);
   serverMod.on?.requestAnswered?.(
-    { method: "GET", raw: { url: "/api/v1/agent/daily" }, headers: {} } as unknown as FastifyRequest,
+    { method: "GET", raw: { url: "/items/foo/markdown" }, headers: {} } as unknown as FastifyRequest,
     { statusCode: 200 } as unknown as FastifyReply,
-    "/api/v1/agent/daily",
+    "/items/foo/markdown",
   );
   serverMod.on?.requestAnswered?.(
     { method: "GET", raw: { url: "/api/v1/items" }, headers: {} } as unknown as FastifyRequest,
@@ -419,10 +426,9 @@ test("HTTP ingestion, machine exit hooks, Fastify onClose flush, and summary iso
   assert.equal(summary.funnel.trackerActions, 1);
 
   // Machine exits cleanly separated
-  assert.equal(summary.machine.total, 4);
+  assert.equal(summary.machine.total, 3);
   assert.equal(summary.machine.rss, 1);
-  assert.equal(summary.machine.mcp, 1);
-  assert.equal(summary.machine.agentMd, 1);
+  assert.equal(summary.machine.markdown, 1);
   assert.equal(summary.machine.v1Api, 1);
 
   // Channel table excludes machine rows

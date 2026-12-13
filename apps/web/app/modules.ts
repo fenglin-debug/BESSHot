@@ -6,89 +6,11 @@
 // page's code: the page waits for its parts while its own code loads (site-modules.ts `loadParts`) and then
 // renders them like any import.
 import type { ComponentType, ReactNode } from "react";
-import type { TopicSummary } from "@aihot/contracts/site";
+import type { ProjectLead, TopicSummary } from "@aihot/contracts/site";
 import type { NavItem, Tab } from "./components/shell/nav";
 import type { Text } from "./lib/i18n";
 
 export type Part<T> = () => Promise<{ default: T }>;
-
-/** What each panel of the agent page, and each module's part drawn on it, is given (routes/agent.tsx). */
-export interface AgentPanelProps {
-  /** The site's public address, read on the server so the page and the browser agree. */
-  base: string;
-  /** The value of the tag on what visitors copy (AgentPart.tag) as it is now; null on a site without one. */
-  tag: string | null;
-}
-
-/** A way in on the agent page: a card in its chooser and a tab (`?tab=<key>`) with its panel. */
-export interface AgentTrack {
-  key: string;
-  /** On its card and in the aside's list. */
-  name: string;
-  /** Where the page and the 我的 page list the ways in a few words. */
-  short: string;
-  badge?: Text;
-  pitch: Text;
-  /** What it suits, under the pitch. */
-  fit: Text;
-  icon: ComponentType<{ size?: number }>;
-  Panel: ComponentType<AgentPanelProps>;
-  /** Ids of sections in its panel: the page's address with one as its fragment opens this tab and scrolls there. */
-  anchors?: string[];
-}
-
-/**
- * A tag on everything the agent page's visitors copy, so their use of each way in can be told apart: copied
- * addresses carry it as a query parameter, the curl commands in their User-Agent, and panels get its value.
- */
-export interface CopyTag {
-  /** A hook giving its value: the same on the server and in the first render, this browser's once the page runs. */
-  useValue: () => string;
-  /** The query parameter of copied addresses. */
-  query: string;
-  /** Its product in the copied curl commands' User-Agent. */
-  userAgent: (value: string) => string;
-  /** What it is: under the chooser, under the MCP address and under the feeds. */
-  Note: ComponentType;
-  mcp: Text;
-  rss: Text;
-}
-
-/** Links from a module's part of the agent page into a panel's section. */
-export interface AgentLinks {
-  /** The page's address that opens the panel holding the section `anchor` and scrolls there. */
-  href: (anchor: string) => string;
-  /** Does the same without leaving the page. */
-  open: (anchor: string) => void;
-}
-
-/** A module's part of the agent page (routes/agent.tsx, features/agent/panels.tsx). */
-export interface AgentPart {
-  /** Ways in of its own, ahead of the engine's MCP, RSS and API. */
-  tracks?: AgentTrack[];
-  /** The tag on what visitors copy; the first module's is used. */
-  tag?: CopyTag;
-  /** Between the page's header and the chooser. */
-  Banner?: ComponentType<AgentPanelProps & AgentLinks>;
-  /** Sections at the end of a track's panel (`track` is its key); `anchor`, the section's id, opens it like the track's own. */
-  blocks?: Array<{ track: string; anchor: string; Block: ComponentType<AgentPanelProps> }>;
-  /** Its clients built on the Agent guide, by name: named next to the guide in the resources and in the API panel's table. */
-  guideClients?: string[];
-  /** The aside's resources, after the engine's: [label, address, what it is for]. */
-  resources?: Array<[label: Text, href: string, note: Text]>;
-  /** The MCP panel's tool table: its tools. */
-  tools?: Array<{ name: string; does: Text; ask: Text }>;
-  /** The MCP panel's 连不上怎么办: entries after the engine's first. */
-  mcpTroubles?: Text[];
-  /** What the RSS panel's opening sentence goes on to say, a clause each after "；". */
-  rssLead?: Text[];
-  /** The API panel's table: a group of its addresses. */
-  api?: { group: Text; rows: Array<[path: string, does: Text, often: Text]> };
-  /** The API panel's usage tabs: one each, after the engine's. */
-  recipes?: Array<{ key: string; label: Text; Body: ComponentType<{ base: string; curl: string }> }>;
-  /** The API panel's 出错了怎么办: [status, what to do], after the engine's. */
-  apiErrors?: Array<[status: Text, what: ReactNode]>;
-}
 
 /** A module's part of a topic page (routes/topic.tsx), from what its server module's topics.page returned for it. */
 export interface TopicPagePart {
@@ -131,7 +53,7 @@ export interface WebModule {
     /** Headers for a counted page, sent to the API after its HTTP status is known. */
     documentHeaders?: (request: Request) => Record<string, string> | undefined;
   };
-  agent?: Part<AgentPart>;
+  projectLead?: ComponentType<{ project: ProjectLead; itemId: string }>;
   topicPage?: Part<TopicPagePart>;
   /** Paths of the marks it serves that are drawn in white, for a dark tile (components/BrandMark.tsx). */
   darkMarks?: string[];
@@ -152,8 +74,6 @@ export interface WebModule {
   onClick?: (target: string) => void;
   /** The terms page's footer: links after the engine's (routes/terms.tsx). */
   termsLinks?: Array<{ to: string; label: string }>;
-  /** Its ways into the agent page (AgentPart.tracks) by their short names: the 我的 page's row names the first three (routes/more.tsx). */
-  agentWays?: string[];
 }
 
 export function defineWebModule(module: WebModule): WebModule {

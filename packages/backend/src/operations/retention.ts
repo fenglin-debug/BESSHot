@@ -12,6 +12,7 @@ import { serverModules } from "../modules.ts";
 import { pruneAcceptedAgentEvents } from "../notify/agent.ts";
 import { pruneExpiredEmbeddings } from "../providers/embeddings.ts";
 import { pruneCompletedReceiptResponses } from "../providers/receipts.ts";
+import { prunePageviewState } from "../site/pageviews.ts";
 
 const DAY_MS = 86_400_000;
 /** Proxied images and share cards are derived disk caches behind the CDN; older items rebuild on demand. */
@@ -49,6 +50,7 @@ async function removeOlderThan(
 }
 
 export async function dailyRetention(now = new Date()) {
+  await prunePageviewState(now);
   // The modules' periods first (their aggregates before their deletions, as the engine's).
   const modules: Record<string, unknown> = {};
   for (const m of serverModules()) if (m.retention) Object.assign(modules, await m.retention(now));

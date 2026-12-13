@@ -1,3 +1,4 @@
+import { COUNTRY_EN, REGION_EN } from "./countries.ts";
 // 英文版用的行业词：类别、标签、主题和公司的英文名。键是 taxonomy.ts、topics.json 里的中文写法或 key；
 // 换行业时和它们一起改。网页英文页和英文的公开接口都读这里，没写到的词照原样显示；tests/industry-english.standalone.test.ts 检查都写到了。
 import type { CATEGORIES } from "./taxonomy.ts";
@@ -26,6 +27,10 @@ export const TAG_EN: Record<string, string> = {
   其他: "Other",
   并网: "Grid Connection",
   长时储能: "LDES",
+  锂电BESS: "Lithium-ion BESS", 液流电池: "Flow Batteries", 构网型: "Grid-Forming", VPP: "VPP",
+  分布式储能: "Distributed Storage", 工商储: "C&I Storage",
+  业主开发商: "Owners / Developers", EPC与集成: "EPC / Integration", 设备供应: "Equipment Supply",
+  投资与融资: "Investment / Finance", 电网与公用事业: "Grid / Utilities",
   光储: "Solar+Storage",
   独立储能: "Standalone Storage",
   户用储能: "Residential Storage",
@@ -34,14 +39,9 @@ export const TAG_EN: Record<string, string> = {
   PCS: "PCS",
   容量市场: "Capacity Market",
   数据中心: "Data Centers",
-  欧洲: "Europe",
-  英国: "UK",
-  美国: "United States",
-  中东: "Middle East",
-  澳大利亚: "Australia",
-  中国: "China",
   东南亚: "Southeast Asia",
-  拉美: "Latin America",
+  ...COUNTRY_EN,
+  ...REGION_EN,
 };
 
 /** 主题（topics.json 的 slug）：名字和一句话介绍。 */

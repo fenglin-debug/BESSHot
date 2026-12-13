@@ -348,6 +348,13 @@ export function mergeProjectRecord(
   existing: TrackerProjectInput,
   incoming: TrackerProjectInput,
 ): TrackerProjectInput {
+  if (incoming.verifiedAt < existing.verifiedAt) {
+    const known = new Set(existing.evidence.map(e => normalizeEvidenceUrl(e.url)));
+    return { ...existing, evidence: mergeEvidence(existing.evidence, incoming.evidence.filter(e => !known.has(normalizeEvidenceUrl(e.url)))) };
+  }
+  const sameScope = incoming.stage === existing.stage && incoming.scopeKind === existing.scopeKind && incoming.capacityScope === existing.capacityScope;
+  const hasCapacity = incoming.powerMw !== null || incoming.energyMwh !== null || incoming.durationHours !== null;
+  const capacity = !sameScope || hasCapacity ? incoming : existing;
   return {
     slug: existing.slug,
     name: incoming.name,
@@ -358,15 +365,15 @@ export function mergeProjectRecord(
     stage: incoming.stage,
     techCategory: incoming.techCategory,
     technology: incoming.technology,
-    powerMw: incoming.powerMw !== null ? incoming.powerMw : existing.powerMw,
-    energyMwh: incoming.energyMwh !== null ? incoming.energyMwh : existing.energyMwh,
-    durationHours: incoming.durationHours !== null ? incoming.durationHours : existing.durationHours,
+    powerMw: capacity.powerMw,
+    energyMwh: capacity.energyMwh,
+    durationHours: capacity.durationHours,
     scopeKind: incoming.scopeKind,
     capacityScope: incoming.capacityScope,
-    capacityConfirmed: incoming.capacityConfirmed,
-    nextMilestone: incoming.nextMilestone ?? existing.nextMilestone,
+    capacityConfirmed: capacity.capacityConfirmed,
+    nextMilestone: incoming.nextMilestone ?? (sameScope ? existing.nextMilestone : null),
     evidence: mergeEvidence(existing.evidence, incoming.evidence),
-    verifiedAt: incoming.verifiedAt >= existing.verifiedAt ? incoming.verifiedAt : existing.verifiedAt,
+    verifiedAt: incoming.verifiedAt,
     notes: incoming.notes ?? existing.notes,
   };
 }

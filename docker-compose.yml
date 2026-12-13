@@ -53,7 +53,7 @@ services:
   setup:
     <<: *backend
     restart: "no"
-    command: ["sh", "-c", "node scripts/migrate.ts && node scripts/seed.ts"]
+    command: ["sh", "-c", "node scripts/migrate.ts && node scripts/seed.ts && node scripts/backfill-country-region.ts --apply --if-needed"]
     networks:
       - data
       - app

@@ -9,6 +9,7 @@ import { ToggleChip } from "../../components/ui/Controls";
 import type { TimelineCard, TimelineFilters, TimelineResponse } from "@aihot/contracts/site";
 import { FeedItem } from "./FeedItem";
 import { IconChevronDown } from "../../components/icons";
+import { Link } from "../../lib/link";
 import { SITE } from "@aihot/site";
 import { RingMark } from "@aihot/site/brand/Logo.tsx";
 import { EmptyState } from "../../components/ui/Page";
@@ -27,7 +28,8 @@ const STAGGER_MS = 30;
 const STAGGER_MAX = 8;
 
 interface ListState {
-  version: 2;
+  version: 3;
+  region: TimelineFilters["region"];
   cards: TimelineCard[];
   nextCursor: string | null;
   dayCounts: Record<string, number>;
@@ -39,7 +41,7 @@ interface ListState {
 const readNow = () => new Set(getReadIds());
 
 function fromResponse(r: TimelineResponse): ListState {
-  return { version: 2, cards: r.cards, nextCursor: r.nextCursor, dayCounts: r.dayCounts, collapsed: [], batches: 1 };
+  return { version: 3, region: r.filters.region ?? null, cards: r.cards, nextCursor: r.nextCursor, dayCounts: r.dayCounts, collapsed: [], batches: 1 };
 }
 
 /**
@@ -47,7 +49,7 @@ function fromResponse(r: TimelineResponse): ListState {
  * ends the row; on phones it sits beside the count unless `asideOnPhone` is false (a control: there the
  * whole bar is the fold button).
  */
-export function DayHeader({ day, today, count, collapsed, onToggle, aside, asideOnPhone = true }: { day: string; today: string; count: number | null; collapsed?: boolean; onToggle?: () => void; aside?: React.ReactNode; asideOnPhone?: boolean }) {
+export function DayHeader({ day, today, count, collapsed, onToggle, aside, asideOnPhone = true, showCollapseText = false }: { day: string; today: string; count: number | null; collapsed?: boolean; onToggle?: () => void; aside?: React.ReactNode; asideOnPhone?: boolean; showCollapseText?: boolean }) {
   const t = useT();
   const locale = useLocale();
   const date = t(monthDay(day, today), monthDayEn(day, today));
@@ -68,7 +70,7 @@ export function DayHeader({ day, today, count, collapsed, onToggle, aside, aside
     </>
   );
   return (
-    <div className="bleed sticky top-[var(--bar-h)] z-20 bg-daybar lg:mx-0 lg:bg-bg lg:px-0">
+    <div data-day={day} className="bleed sticky top-[var(--bar-h)] z-20 bg-daybar lg:top-0 lg:mx-0 lg:bg-bg lg:px-0">
       {/* Phones: a full-width day bar; on the timeline the whole bar folds the day. */}
       {onToggle ? (
         <button type="button" onClick={onToggle} aria-expanded={!collapsed} aria-label={fold} className="flex h-11 w-full items-center gap-2 text-left lg:hidden">
@@ -106,7 +108,20 @@ export function DayHeader({ day, today, count, collapsed, onToggle, aside, aside
             </>
           )}
         </span>
-        {aside && <span className="ml-auto text-ui-caption text-ink-4">{aside}</span>}
+        <span className="ml-auto flex items-center gap-2 text-ui-caption text-ink-4">
+          {aside}
+          {showCollapseText && onToggle && (
+            <button
+              type="button"
+              onClick={onToggle}
+              aria-expanded={!collapsed}
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-line bg-well px-2.5 text-ui-caption font-medium text-ink-3 transition-colors hover:border-line-strong hover:text-ink"
+            >
+              {collapsed ? t("展开", "Expand") : t("收起", "Collapse")}
+              <IconChevronDown size={12} className={`turn ${collapsed ? "-rotate-90" : ""}`} />
+            </button>
+          )}
+        </span>
       </div>
     </div>
   );
@@ -152,7 +167,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
   const [state, setState] = useState<ListState>(() => {
     if (isHydrated()) {
       const snap = readSnapshot<ListState>(historyKey);
-      if (snap?.data.version === 2 && snap.data.cards.length > 0) return snap.data;
+      if (snap?.data.version === 3 && snap.data.region === (filters.region ?? null) && snap.data.cards.length > 0) return snap.data;
     }
     return fromResponse(initial);
   });
@@ -182,7 +197,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
       setLoadingMore(false);
       setLoadError(false);
       const snap = readSnapshot<ListState>(historyKey);
-      if (snap?.data.version === 2 && snap.data.cards.length > 0) {
+      if (snap?.data.version === 3 && snap.data.region === (filters.region ?? null) && snap.data.cards.length > 0) {
         setState(snap.data);
         restoreAnchor(snap.anchor, snap.scrollY);
       } else {
@@ -214,13 +229,13 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
     if (!isHydrated()) {
       // A full load keeps the server's fresh list when the reader reloaded; after a back/forward
       // that reloaded the document, it restores the saved list and position.
-      if (snap?.data.version === 2 && snap.data.cards.length > 0 && !isReload()) {
+      if (snap?.data.version === 3 && snap.data.region === (filters.region ?? null) && snap.data.cards.length > 0 && !isReload()) {
         setState(snap.data);
         requestAnimationFrame(() => restoreAnchor(snap.anchor, snap.scrollY));
       }
       return;
     }
-    if (snap?.data.version === 2 && snap.data.cards.length > 0) restoreAnchor(snap.anchor, snap.scrollY);
+    if (snap?.data.version === 3 && snap.data.region === (filters.region ?? null) && snap.data.cards.length > 0) restoreAnchor(snap.anchor, snap.scrollY);
   }, [historyKey]);
 
   // Save the snapshot whenever we leave this history entry.
@@ -252,6 +267,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
       if (!res.ok) throw new Error(String(res.status));
       const page = (await res.json()) as TimelineResponse;
       if (!current()) return;
+      if (filters.region && (page.filters.region !== filters.region || page.cards.some(c => c.item.region !== filters.region))) throw new Error("Region data is out of sync");
       setState((prev) => {
         const seen = new Set(prev.cards.map((c) => c.key));
         const added = page.cards.filter((c) => !seen.has(c.key));
@@ -299,10 +315,10 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
   useEffect(() => setReadBefore(readNow()), []);
   const hidden = readBefore ?? readSet;
   const unreadVisible = useCallback(
-    (card: TimelineCard) => !hidden.has(card.item.id) || (card.group?.memberIds?.some((id) => !hidden.has(id)) ?? false),
+    (card: TimelineCard) => !hidden.has(card.item.id) || ((card.coverage?.memberIds ?? card.group?.memberIds)?.some((id) => !hidden.has(id)) ?? false),
     [hidden],
   );
-  const unreadMember = (card: TimelineCard) => card.group?.memberIds?.some((id) => !readSet.has(id)) ?? false;
+  const unreadMember = (card: TimelineCard) => (card.coverage?.memberIds ?? card.group?.memberIds)?.some((id) => !readSet.has(id)) ?? false;
   const days = useMemo(
     () => byBeijingDay(unreadOnly ? state.cards.filter(unreadVisible) : state.cards, (c) => c.anchorAt),
     [state.cards, unreadOnly, unreadVisible],
@@ -379,7 +395,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
               <EmptyState title={t("没有未读的精选内容", "No unread top picks")}>{t("关掉「只看未读」可以看到全部内容。", "Turn off “Unread only” to see everything.")}</EmptyState>
             )
           ) : (
-            <EmptyState title={t("这个筛选下还没有精选内容", "No top picks match this filter yet")}>{t("换个类别看看，或者去全部动态里找找。", `Try another category, or browse All ${SITE.subject} News.`)}</EmptyState>
+            <EmptyState title={t("这个筛选下还没有精选内容", "No top picks match this filter yet")} action={<Link to="/" className="inline-flex h-9 items-center rounded-full border border-line bg-well px-4 text-ui-label text-ink hover:border-line-strong">{t("重置筛选", "Reset filters")}</Link>}>{t("换个地区看看，或者去全部动态里找找。", `Try another region, or browse All ${SITE.subject} News.`)}</EmptyState>
           )}
         </div>
       )}
@@ -398,7 +414,7 @@ export function Timeline({ initial, filters }: { initial: TimelineResponse; filt
                     const delay = fresh ? Math.min(order++, STAGGER_MAX) * STAGGER_MS : 0;
                     return (
                       <TimelineSlot key={c.key} dataKey={c.key} at={c.anchorAt} fresh={fresh} delay={delay}>
-                        <FeedItem item={c.item} group={c.group} filters={filters} read={readSet.has(c.item.id) && !(unreadOnly && unreadMember(c))} onOpen={markRead} at={c.anchorAt} />
+                        <FeedItem item={c.item} group={c.group} coverage={c.coverage} filters={filters} read={readSet.has(c.item.id) && !(unreadOnly && unreadMember(c))} onOpen={markRead} at={c.anchorAt} />
                       </TimelineSlot>
                     );
                   })}

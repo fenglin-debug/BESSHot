@@ -17,7 +17,7 @@ import { chatJson } from "../providers/llm.ts";
 import { completeReceipt } from "../providers/receipts.ts";
 import { shutdownSignal } from "../lib/shutdown.ts";
 import { emit } from "../modules.ts";
-import { arrangeDaily, candidates, dailyEdition, dailyPicks, periodEntries, sectionKeyOf, SECTIONS, type Candidate, type EditionEntry } from "./edition.ts";
+import { arrangeDaily, candidates, dailyEdition, dailyPicks, periodEntries, readyDailyWindows, sectionKeyOf, SECTIONS, type Candidate, type EditionEntry } from "./edition.ts";
 
 export const REPORT_VERSION = promptVersion("report-period", "report-period-sections", "report-period-no-sections");
 
@@ -88,6 +88,14 @@ function windowPoint(at: Date): string {
 /** The highlights a daily's front page lists after its lead (今日看点). */
 const DAILY_HIGHLIGHTS = 3;
 
+function dailyWindow(date: string) {
+  const end = beijingAt(date, EDITION_TIMES.daily);
+  return { key: date, start: new Date(end.getTime() - 86400000), end };
+}
+
+/** A period is missing an upstream input. A manual request still reports why it cannot publish. */
+class ReportInputsPending extends Error {}
+
 /**
  * Daily report for Beijing date D covers the 24 hours up to the site's edition time on D (EDITION_TIMES).
  * Its most important entry leads, in its own words, and the next three are today's highlights; a thin issue
@@ -98,11 +106,9 @@ const DAILY_HIGHLIGHTS = 3;
 export async function composeDaily(date: string, reason?: string): Promise<{ key: string; entries: number }> {
   const previous = await savedReport("daily", date);
   if (previous && reason === undefined) return { key: date, entries: previous.entries };
-  const end = beijingAt(date, EDITION_TIMES.daily);
-  const start = new Date(end.getTime() - 86400000);
+  const { start, end } = dailyWindow(date);
   const edition = await dailyEdition(date, start, end);
-  // Nothing judged in the window is a failure upstream, not a quiet day: the run fails and is caught up later.
-  if (edition.entries.length === 0 && edition.stats.judgedReports === 0) throw new Error(`daily ${date}: nothing judged in its window`);
+  if (edition.entries.length === 0 && edition.stats.judgedReports === 0) throw new ReportInputsPending(`daily ${date}: nothing judged in its window`);
   const issue = arrangeDaily(edition.entries);
   const [lead, ...rest] = issue.main;
   const highlights = rest.slice(0, DAILY_HIGHLIGHTS).map((e) => e.entry.itemId);
@@ -219,7 +225,7 @@ async function composePeriod(kind: "weekly" | "monthly", key: string, startDate:
       const days = (Date.parse(endDateInclusive) - Date.parse(firstDate)) / 86400000 + 1;
       if (issues === days) return null;
     }
-    throw new Error(`${kind} ${key}: no daily entries in the period`);
+    throw new ReportInputsPending(`${kind} ${key}: no daily entries in the period`);
   }
   const selected = await candidates(start, end);
   const groups = SECTIONS
@@ -308,40 +314,104 @@ const nextMonth = (label: string) => {
   return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
 };
 
+function missingIssues(published: string[], due: string, next: (key: string) => string) {
+  const have = new Set(published);
+  const missing: string[] = [];
+  for (let key = published[0] ?? due; key <= due; key = next(key)) if (!have.has(key)) missing.push(key);
+  return missing;
+}
+
+type ScheduledIssue = { kind: ReportKind; key: string; compose: () => Promise<unknown> };
+
 /**
- * The scheduled run (every half hour): every issue due by `now` that does not exist yet, oldest first.
- * The newest one appears at the first run after it falls due (above); a long stop or an older gap is
- * filled too. A kind with no issue yet only gets its latest due one. An issue that fails does not hold
- * up the others; at most `limit` issues are written per run, the next run continues.
+ * The scheduled run probes current inputs together, then renders only issues that might publish.
+ * The latest daily comes first. Historical opportunities share a bounded composition budget with
+ * weekly and monthly issues. Unpublished windows are probed again from the current evidence next run.
  */
-export async function composeDueReports(now = new Date(), limit = 8): Promise<{ generated: string[]; failed: string[] }> {
-  const generated: string[] = [];
-  const failed: string[] = [];
-  const kinds: Array<{ kind: ReportKind; due: string; next: (k: string) => string; end: (k: string) => string; compose: (k: string) => Promise<unknown> }> = [
-    { kind: "daily", due: dueDaily(now), next: (k) => addDays(k, 1), end: (k) => k, compose: composeDaily },
-    { kind: "weekly", due: dueWeekly(now), next: nextWeek, end: (k) => isoWeekRange(k)!.end, compose: composeWeekly },
-    { kind: "monthly", due: dueMonthly(now), next: nextMonth, end: (k) => monthRange(k)!.end, compose: composeMonthly },
-  ];
-  // Weeklies and monthlies sum up dailies: a period that ended before the site's first daily has nothing to sum
-  // up and is not due (a site started mid-month would otherwise fail that month's issue on every run).
-  const [{ first: firstDaily }] = await sql<{ first: string | null }[]>`SELECT min(key) AS first FROM reports WHERE kind = 'daily'`;
-  kinds: for (const k of kinds) {
-    const have = new Set((await sql<{ key: string }[]>`SELECT key FROM reports WHERE kind = ${k.kind}`).map((r) => r.key));
-    const first = [...have].sort()[0] ?? k.due;
-    for (let key = first; key <= k.due; key = k.next(key)) {
-      if (have.has(key)) continue;
-      if (k.kind !== "daily" && (!firstDaily || k.end(key) < firstDaily)) continue;
-      if (shutdownSignal.signal.aborted || generated.length >= limit) break kinds;
-      try {
-        if (await k.compose(key) !== null) generated.push(`${k.kind}:${key}`);
-      } catch (error) {
-        // An issue interrupted by the stop is not a failure: it is written after the restart.
-        if (shutdownSignal.signal.aborted) break kinds;
-        failed.push(`${k.kind}:${key}`);
-        console.error(JSON.stringify({ level: "error", msg: "report failed", report: `${k.kind}:${key}`, error: logError(error) }));
+export async function composeDueReports(now = new Date(), limit = 8) {
+  const result = { generated: [] as string[], failed: [] as string[], waitingForReview: [] as string[], waitingForDailies: [] as string[], waitingForPublicCitations: [] as string[], quiet: [] as string[], deferred: [] as string[] };
+  const have = await sql<{ kind: ReportKind; key: string }[]>`SELECT kind, key FROM reports ORDER BY kind, key`;
+  const published = (kind: ReportKind) => have.filter((row) => row.kind === kind).map((row) => row.key);
+  const due = dueDaily(now);
+  const dates = missingIssues(published("daily"), due, (key) => addDays(key, 1));
+  const ready = await readyDailyWindows(dates.map(dailyWindow));
+  const dailies: ScheduledIssue[] = [];
+  for (const key of dates) {
+    if (ready.has(key)) dailies.push({ kind: "daily", key, compose: () => composeDaily(key) });
+    else result.waitingForReview.push(`daily:${key}`);
+  }
+
+  let attempted = 0;
+  const run = async ({ kind, key, compose }: ScheduledIssue) => {
+    const name = `${kind}:${key}`;
+    if (shutdownSignal.signal.aborted || attempted >= limit) {
+      result.deferred.push(name);
+      return;
+    }
+    attempted++;
+    try {
+      const outcome = await compose();
+      (outcome === null ? result.quiet : result.generated).push(name);
+    } catch (error) {
+      if (shutdownSignal.signal.aborted) return;
+      if (error instanceof ReportInputsPending) {
+        (kind === "daily" ? result.waitingForReview : result.waitingForDailies).push(name);
+        return;
       }
+      result.failed.push(name);
+      console.error(JSON.stringify({ level: "error", msg: "report failed", report: name, error: logError(error) }));
+    }
+  };
+
+  if (dailies.at(-1)?.key === due) await run(dailies.pop()!);
+  const firstDaily = published("daily")[0] ?? (result.generated.includes(`daily:${due}`) ? due : undefined);
+  const periods = [
+    { kind: "weekly", due: dueWeekly(now), next: nextWeek, range: isoWeekRange, compose: composeWeekly },
+    { kind: "monthly", due: dueMonthly(now), next: nextMonth, range: monthRange, compose: composeMonthly },
+  ] as const;
+  const missingPeriods = periods.flatMap((p) => missingIssues(published(p.kind), p.due, p.next).flatMap((key) => {
+    const range = p.range(key)!;
+    return firstDaily && range.end >= firstDaily ? [{ kind: p.kind, key, due: p.due, ...range, compose: () => p.compose(key) }] : [];
+  }));
+
+  // Periods only need the presence of a daily and a carried citation to plan. Read that projection
+  // once for overlapping weekly/monthly ranges, after this run's daily catch-up.
+  const reserve = Math.min(missingPeriods.filter((p) => p.key === p.due).length, Math.max(0, limit - attempted - 1));
+  let dailyIndex = 0;
+  for (; dailyIndex < dailies.length; dailyIndex++) {
+    if (attempted >= Math.max(0, limit - reserve) || shutdownSignal.signal.aborted) break;
+    await run(dailies[dailyIndex]!);
+  }
+  const currentPeriods: ScheduledIssue[] = [];
+  const readyPeriods: ScheduledIssue[] = [];
+  if (firstDaily && missingPeriods.length && !shutdownSignal.signal.aborted) {
+    const start = missingPeriods.map((p) => p.start).sort()[0]!;
+    const end = missingPeriods.map((p) => p.end).sort().at(-1)!;
+    const summaries = await sql<{ key: string; carried: boolean; public_entry: boolean }[]>`
+      SELECT key, jsonb_array_length(ids) > 0 AS carried,
+        EXISTS (SELECT 1 FROM jsonb_array_elements_text(ids) cited(id)
+          JOIN publications p ON p.article_id = cited.id JOIN sources s ON s.id = p.source_id
+          WHERE p.visibility = 'public' AND p.eligible) AS public_entry
+      FROM reports CROSS JOIN LATERAL (SELECT jsonb_path_query_array(content,
+        '$.sections[*].items[*].itemId ? (@ != null && @ != "")') AS ids) refs
+      WHERE kind = 'daily' AND key BETWEEN ${start} AND ${end}`;
+    const byDay = new Map(summaries.map((r) => [r.key, r]));
+    for (const p of missingPeriods) {
+      let hasMissing = false;
+      let carried = false;
+      let publicEntry = false;
+      for (let date = p.start < firstDaily ? firstDaily : p.start; date <= p.end; date = addDays(date, 1)) {
+        const summary = byDay.get(date);
+        hasMissing ||= summary === undefined;
+        carried ||= summary?.carried ?? false;
+        publicEntry ||= summary?.public_entry ?? false;
+      }
+      if (publicEntry) (p.key === p.due ? currentPeriods : readyPeriods).push(p);
+      else (carried ? result.waitingForPublicCitations : hasMissing ? result.waitingForDailies : result.quiet).push(`${p.kind}:${p.key}`);
     }
   }
-  if (failed.length) throw new Error(`reports: ${failed.join(", ")} failed${generated.length ? `; ${generated.join(", ")} written` : ""}`);
-  return { generated, failed };
+  for (const period of currentPeriods) await run(period);
+  for (const daily of dailies.slice(dailyIndex)) await run(daily);
+  for (const period of readyPeriods) await run(period);
+  return result;
 }

@@ -25,7 +25,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const counts = adminGet<AdminNavCounts>(request, "/api/admin/nav-counts").catch((): AdminNavCounts => ({}));
   const [me, pageviews] = await Promise.all([
     adminGet<AdminMe>(request, "/api/admin/me"),
-    adminGet<AdminPageviews>(request, "/api/admin/pageviews").catch((): AdminPageviews => ({ day: "", today: 0, total: 0 })),
+    adminGet<AdminPageviews>(request, "/api/admin/pageviews").catch(() => null),
   ]);
   // Reset the badge boundaries so a navigation transition never keeps the old page waiting on them.
   return { me, counts, countsKey: crypto.randomUUID(), pageviews };
@@ -92,11 +92,20 @@ function NavItem({ to, label, count, counts, countsKey, tone }: AdminNavEntry & 
   );
 }
 
-function PageviewLine({ today, total }: { today: number; total: number }) {
+function PageviewLine({ stats }: { stats: AdminPageviews | null }) {
+  if (!stats?.filtered) return <p className="text-ui-caption-md text-ink-4">访问统计暂不可用</p>;
+  const { filtered } = stats;
+  const rejected = filtered.bot + filtered.invalid + filtered.duplicate + filtered.rateLimited;
   return (
-    <p className="text-ui-caption-md leading-relaxed text-ink-4">
-      今日访问量 <span className="num text-ink-3">{num(today)}</span> 次，共 <span className="num text-ink-3">{num(total)}</span> 次
-    </p>
+    <div className="space-y-0.5 text-ui-caption-md leading-relaxed text-ink-4">
+      <p>今日 UV / PV <span className="num text-ink-3">{num(stats.todayUv)} / {num(stats.todayPv)}</span></p>
+      <p title="新版上线后每日 UV 之和（访客人次）及 PV">累计 UV / PV <span className="num text-ink-3">{num(stats.totalUv)} / {num(stats.totalPv)}</span></p>
+      <details>
+        <summary className="cursor-pointer">今日过滤 <span className="num text-ink-3">{num(rejected)}</span>（Bot {num(filtered.bot)}）</summary>
+        <p>无效上报 {num(filtered.invalid)} · 重复 {num(filtered.duplicate)} · 超频 {num(filtered.rateLimited)}</p>
+      </details>
+      <p title={`旧口径今日 PV ${num(stats.legacyToday)}；包含未过滤流量，无历史 UV`}>旧口径累计 PV <span className="num text-ink-3">{num(stats.legacyTotal)}</span></p>
+    </div>
   );
 }
 
@@ -127,7 +136,7 @@ export default function AdminLayout({ loaderData }: Route.ComponentProps) {
           ))}
         </nav>
         <div className="mt-3 border-t border-line px-2 pt-3 text-ui-caption-lg text-ink-3">
-          <PageviewLine today={pageviews.today} total={pageviews.total} />
+          <PageviewLine stats={pageviews} />
           <div className="mt-2 flex items-center justify-between gap-2">
             <span className="truncate">{me.name}</span>
             {me.dev && <span className="rounded-mark bg-amber/15 px-1.5 text-ui-caption-sm font-medium text-amber">开发</span>}
@@ -156,7 +165,7 @@ export default function AdminLayout({ loaderData }: Route.ComponentProps) {
             })}
           </nav>
           <div className="px-4 pb-2">
-            <PageviewLine today={pageviews.today} total={pageviews.total} />
+            <PageviewLine stats={pageviews} />
           </div>
         </div>
         <main className="min-w-0 flex-1">

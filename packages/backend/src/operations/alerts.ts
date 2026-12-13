@@ -15,7 +15,7 @@
 // woken for what is the owner's alone (owner "only" or "private"). While the channel to the agent fails, the owner hears everything again.
 // The shared hub owns serial execution and retry; accepted events are never dispatched again here.
 // Delivery goes through sendAlert (alert webhook or ops chat, internal-chat fallback; off unless FEISHU_INTERNAL_ENABLED).
-import { collectionEnabled, modelCallsEnabled } from "../config.ts";
+import { collectionEnabled, feishuInternalEnabled, modelCallsEnabled } from "../config.ts";
 import { randomUUID } from "node:crypto";
 import { addDays, beijingAt, beijingDate, beijingDay, beijingStamp, isValidDate } from "@aihot/contracts/time";
 import { ALERTS, EDITION_TIMES } from "@aihot/site";
@@ -25,11 +25,12 @@ import { agentConfigured, agentTransportFindings, flushAgentEvents, handoffs, wa
 import { duration, formatAlert, formatRecovery, formatReturn, type Finding, type FollowUp, type Level } from "../lib/alerts.ts";
 import { sendAlert } from "../notify/feishu.ts";
 import { stepsOnService } from "../editorial/models.ts";
-import { backupConfigured, lastBackupStatus, offsiteBackupRequired } from "./backup.ts";
+import { backupConfigured, lastBackupStatus, offsiteBackupRequired, type BackupSummary } from "./backup.ts";
 import { GROUPING_WARN_AFTER_MS, waitingSelectedNews } from "./grouping.ts";
 import { upstreamFindings } from "../media/upstream.ts";
 import { serverModules } from "../modules.ts";
 import { awaitingRelease, providerAccessRefused } from "../providers/receipts.ts";
+import { refusedDnsHost, SHARED_DNS_MIN_HOSTS } from "../sources/collect.ts";
 import { SOURCE_PROBLEMS, sourceHealth } from "../sources/health.ts";
 
 const REPEAT_MS: Record<Exclude<Level, "later">, number> = { now: 3600_000, today: 24 * 3600_000 };
@@ -139,7 +140,8 @@ async function contentCollection(now: number, open: AlertState): Promise<Finding
  * however long ago: a failing one waits hours before it is fetched again, and collection may be paused or the
  * worker down meanwhile, so only a fetch that works again is recovery. Production, 30 days to 2026-10-28:
  * the egress proxy dropped on 10-05, 10-17 and 10-26 and 23–37% of the sources were failing at the worst;
- * at no other time more than 11.5%. Fewer than 50 failing sources are each one's own follow-up.
+ * at no other time more than 11.5%. On smaller sites failure of half the checked sources is material
+ * too, with a minimum of three. A common address rejection is reported separately from quiet sources.
  * A provider's own server error (`<service> HTTP 5xx:`, receipts.ts assertAccepted) proved the way out works:
  * 2026-11-21 SocialData's search answered 500 for hours while every website fetched, and its X accounts alone
  * were half the sources. Such an outage is told once and then daily. Apply the overall threshold to open the
@@ -150,6 +152,9 @@ async function contentCollection(now: number, open: AlertState): Promise<Finding
  */
 const FAILING_SHARE = 0.15;
 const FAILING_SOURCES = 50;
+const MIN_FAILING_SOURCES = 3;
+const DNS_INCIDENT_TITLE = "多个信源的域名解析结果被安全检查拒绝";
+const DNS_EVIDENCE_MS = 2 * 3600_000;
 /**
  * A provider's outage comes and goes: 2026-11-21..26 SocialData's alert opened and recovered 15 times (37
  * messages; on 11-24 twelve), the share of failing sources swinging around the threshold. Back within three
@@ -163,32 +168,42 @@ async function sourcesFailing(now: number, open: AlertState): Promise<FindingWit
   const latest = sql`SELECT s.id, r.status, r.error, r.started_at FROM sources s CROSS JOIN LATERAL (
       SELECT status, error, started_at FROM fetch_runs f
       WHERE f.source_id = s.id AND f.status IN ('ok', 'failed') AND f.started_at <= ${new Date(now)}
-      ORDER BY started_at DESC LIMIT 1) r
+      ORDER BY started_at DESC, id DESC LIMIT 1) r
     WHERE s.enabled`;
-  const [r] = await sql<{ fetched: number; failing: number; answered: string[] | null }[]>`
-    SELECT count(*)::int AS fetched, count(*) FILTER (WHERE status = 'failed')::int AS failing,
-      array_agg(id) FILTER (WHERE status = 'failed' AND error ~ ${PROVIDER_ANSWER}) AS answered FROM (${latest}) l`;
-  const many = (n: number) => n >= FAILING_SOURCES && n >= r!.fetched * FAILING_SHARE;
-  if (!r || !many(r.failing)) return [];
-  const answered = r.answered ?? [];
-  const otherFailures = r.failing - answered.length;
-  const providerOutage = many(answered.length) || (answered.length >= FAILING_SOURCES && otherFailures < FAILING_SOURCES);
-  const errors = await sql<{ error: string; n: number; first: Date }[]>`
-    SELECT left(coalesce(error, ''), 120) AS error, count(*)::int AS n, min(started_at) AS first FROM (${latest}) l
-    WHERE status = 'failed' GROUP BY 1 ORDER BY 2 DESC`;
-  const detail = `失败信源占 ${Math.round((r.failing / r.fetched) * 100)}%（门槛 ${FAILING_SHARE * 100}% 且至少 ${FAILING_SOURCES} 个），其中服务商回了错误的 ${answered.length} 个；常见错误：${errors.slice(0, 3).map((e) => `${e.error || "（无）"} ×${e.n}`).join("；")}`;
-  const since = new Date(Math.min(...errors.map((e) => e.first.getTime())));
-  if (many(otherFailures) || !providerOutage) return [{
+  const errors = await sql<{ status: string; error: string; n: number; first: Date; recent: number; answered: string[] | null }[]>`
+    SELECT status, left(coalesce(error, ''), 120) AS error, count(*)::int AS n, min(started_at) AS first,
+      count(*) FILTER (WHERE started_at >= ${new Date(now - DNS_EVIDENCE_MS)})::int AS recent,
+      array_agg(id) FILTER (WHERE status = 'failed' AND error ~ ${PROVIDER_ANSWER}) AS answered
+    FROM (${latest}) l GROUP BY 1, 2 ORDER BY 3 DESC`;
+  const failures = errors.filter(e => e.status === "failed");
+  const fetched = errors.reduce((n, e) => n + e.n, 0);
+  const failing = failures.reduce((n, e) => n + e.n, 0);
+  if (failing < MIN_FAILING_SOURCES) return [];
+  const minimum = Math.min(FAILING_SOURCES, Math.max(MIN_FAILING_SOURCES, Math.ceil(fetched / 2)));
+  const many = (n: number) => n >= minimum && n >= fetched * FAILING_SHARE;
+  const answered = failures.flatMap(e => e.answered ?? []);
+  const otherFailures = failing - answered.length;
+  const providerOutage = many(answered.length) || (answered.length >= minimum && otherFailures < minimum);
+  const dns = failures.filter(e => refusedDnsHost(e.error));
+  const alreadyOpen = open["content.fetch"]?.title === DNS_INCIDENT_TITLE;
+  const recentHosts = new Set(dns.filter(e => alreadyOpen || e.recent > 0).map(e => refusedDnsHost(e.error)));
+  const sharedDnsRejection = recentHosts.size >= SHARED_DNS_MIN_HOSTS && (alreadyOpen ||
+    dns.reduce((n, e) => n + e.recent, 0) > errors.reduce((n, e) => n + e.recent, 0) / 2);
+  if (!many(failing) && !sharedDnsRejection) return [];
+  const evidence = sharedDnsRejection ? `有 ${recentHosts.size} 个主机名的解析结果遭拒` : `门槛 ${FAILING_SHARE * 100}% 且至少 ${minimum} 个`;
+  const detail = `失败信源占 ${Math.round((failing / fetched) * 100)}%（${evidence}），其中服务商回了错误的 ${answered.length} 个；常见错误：${failures.slice(0, 3).map((e) => `${e.error || "（无）"} ×${e.n}`).join("；")}`;
+  const since = new Date(Math.min(...(sharedDnsRejection ? dns : failures).map((e) => e.first.getTime())));
+  if (sharedDnsRejection || many(otherFailures) || !providerOutage) return [{
     key: "content.fetch",
     level: "now",
-    title: "大量信源抓取失败，这些信源的新文章进不来",
-    impact: `最近抓取过的 ${r.fetched} 个信源里，${r.failing} 个最近一次抓取失败，读者暂时看不到它们的新文章`,
-    heals: "服务器连外网的线路恢复后会按排程重新抓取，这段时间的新文章会晚到；线路不恢复就一直进不来",
-    action: "转给 AI 检查出网代理和抓取错误",
+    title: sharedDnsRejection ? DNS_INCIDENT_TITLE : "大量信源抓取失败，这些信源的新文章进不来",
+    impact: `最近抓取过的 ${fetched} 个信源里，${failing} 个最近一次抓取失败，读者暂时看不到它们的新文章`,
+    heals: "服务恢复后会按排程重新抓取；信源窗口仍提供的内容才可补收",
+    action: sharedDnsRejection ? "核对 Worker 容器解析路径和经校验的出网代理，保留地址安全检查" : "转给 AI 查看抓取错误和来源状态",
     detail,
     since,
   }];
-  const services = [...new Set(errors.map((e) => e.error.match(new RegExp(PROVIDER_ANSWER))?.[1]).filter((s): s is string => !!s))];
+  const services = [...new Set(failures.map((e) => e.error.match(new RegExp(PROVIDER_ANSWER))?.[1]).filter((s): s is string => !!s))];
   const names = services.map(providerName).join("、");
   const stops = services.map((s) => provider(s)?.stops).filter(Boolean).join("，");
   return [{
@@ -196,7 +211,7 @@ async function sourcesFailing(now: number, open: AlertState): Promise<FindingWit
     level: "today",
     owner: "only",
     title: `${names} 出故障，${stops || "经它抓取的信源进不来"}`,
-    impact: `最近抓取过的 ${r.fetched} 个信源里，${r.failing} 个最近一次抓取失败，其中 ${answered.length} 个是 ${names} 那边出错，读者暂时看不到它们的新内容`,
+    impact: `最近抓取过的 ${fetched} 个信源里，${failing} 个最近一次抓取失败，其中 ${answered.length} 个是 ${names} 那边出错，读者暂时看不到它们的新内容`,
     heals: `会，${names} 恢复后按排程重新抓取，这段时间的新内容会晚到`,
     action: "不用处理，是对方的故障；恢复后会再发一条通知",
     detail,
@@ -289,10 +304,30 @@ async function refusedDeliveries(now: number, open: AlertState): Promise<Finding
   }];
 }
 
+export function describeBackupState(last: BackupSummary | null): string {
+  if (!last || last.uploaded) return "";
+  const remoteObjects = (last.objects ?? []).filter((o) => !o.key.startsWith("local-only:"));
+  const dumpUploaded = remoteObjects.some((o) => o.key.endsWith(".dump"));
+  const filesUploaded = remoteObjects.some((o) => o.key.endsWith(".tar.gz"));
+
+  const parts: string[] = [];
+  if (!last.filesError && last.uploadError) parts.push("本地已备份");
+  if (dumpUploaded && filesUploaded) parts.push("数据库和附件已上传");
+  else if (dumpUploaded) parts.push("数据库已上传");
+  else if (filesUploaded) parts.push("附件已上传");
+
+  const errors: string[] = [];
+  if (last.filesError) errors.push(`附件打包失败：${last.filesError}`);
+  if (last.uploadError) errors.push(`异地上传失败：${last.uploadError}`);
+
+  if (errors.length) return [...parts, ...errors].join("；");
+  return parts.length ? parts.join("；") : "未上传";
+}
+
 async function backupAge(now: number): Promise<Finding[]> {
   if (!offsiteBackupRequired() && !backupConfigured()) return [];
   const last = await lastBackupStatus();
-  const state = last?.filesError ? `数据库已上传，附件打包失败：${last.filesError}` : last?.uploaded === false ? "未上传" : "";
+  const state = describeBackupState(last);
   if (!backupConfigured()) {
     return [{
       key: "backup.required",
@@ -310,13 +345,13 @@ async function backupAge(now: number): Promise<Finding[]> {
     SELECT max(finished_at) FILTER (WHERE status = 'ok') AS last_ok, min(started_at) AS first_attempt
     FROM job_runs WHERE job = 'ops.backup'`;
   const lastOk = Math.max(runs?.last_ok?.getTime() ?? 0, last?.uploaded ? Date.parse(last.at) : 0);
-  const uploaded = !!last?.uploaded && !last.filesError;
+  const uploaded = !!last?.uploaded && !last.filesError && !last.uploadError;
   if (!uploaded && offsiteBackupRequired()) {
     return [{
       key: "backup.failed",
       level: "today",
-      title: "异地备份还没有成功记录",
-      impact: "服务器出事时没有可恢复的异地副本",
+      title: lastOk ? "最新异地备份失败" : "异地备份还没有成功记录",
+      impact: lastOk ? `最近一次完整上传于 ${beijingStamp(lastOk)}，此后的更新可能无法恢复` : "尚无完整异地上传记录，无法确认服务器损坏后可以恢复",
       heals: "不会",
       action: "转给 AI 处理",
       detail: last ? `最近一次 ${beijingStamp(last.at)}${state ? `（${state}）` : "，没有上传成功"}；看 ops.backup 的运行记录` : "还没有 backup.last；看 ops.backup 的运行记录",
@@ -493,11 +528,13 @@ async function providerFindings(now: number, open: AlertState): Promise<Finding[
 }
 
 type PrivateNotice = ReturnType<typeof formatAlert> & { id: string; recovery: boolean };
+type AlertDelivery = Awaited<ReturnType<typeof sendAlert>> | "failed";
 
 interface AlertEntry {
   title: string;
   since: string;
   sentAt?: string;
+  delivery?: { at: string; status: AlertDelivery };
   /** The level last told: a problem that turns more urgent is told at once (escalated). */
   level?: Level;
   /** Finding.settles of the latest finding, and the first round that no longer found it. */
@@ -595,11 +632,10 @@ async function dailyReportFindings(now: number, open: AlertState): Promise<Findi
  * window. Only an edition that exists has recovered (checkAlerts says so); one still missing stays open
  * quietly within the window, and past it is closed with one message instead of being reminded about forever.
  */
-async function settleDailies(open: AlertState, found: Set<string>, now: number): Promise<{ missing: Set<string>; sent: string[] }> {
+async function settleDailies(open: AlertState, found: Set<string>, now: number, expire: (key: string, date: string) => Promise<boolean>): Promise<Set<string>> {
   const missing = new Set<string>();
-  const sent: string[] = [];
   const dates = Object.keys(open).filter((key) => !found.has(key)).map(dailyDate).filter((date): date is string => !!date);
-  if (!dates.length) return { missing, sent };
+  if (!dates.length) return missing;
   const published = new Set((await sql<{ key: string }[]>`SELECT key FROM reports WHERE kind = 'daily' AND key IN ${sql(dates)}`).map((r) => r.key));
   for (const date of dates.filter((date) => !published.has(date))) {
     const key = `${DAILY_PREFIX}${date}`;
@@ -607,23 +643,38 @@ async function settleDailies(open: AlertState, found: Set<string>, now: number):
       missing.add(key);
       continue;
     }
-    await sendAlert(`${date} 的日报没能补出，停止提醒`, [`读者看不到 ${date} 的日报；缺期从 ${beijingStamp(new Date(open[key]!.since))} 起，已超出七天的检查范围`]);
-    sent.push(`${key}:expired`);
-    delete open[key];
+    if (!open[key]!.sentAt || await expire(key, date)) delete open[key];
+    else missing.add(key);
   }
-  return { missing, sent };
+  return missing;
 }
 
 /**
  * Every 10 minutes: new problems and recoveries of the now/today levels go out; follow-ups wait for 09:00.
  */
-export async function checkAlerts(now = Date.now()) {
+export async function checkAlerts(now = Date.now(), deliver: typeof sendAlert = sendAlert) {
   const state = await alertState();
   const all = withoutCoveredFindings(await readFindings(now, state, INCIDENT_CHECKS));
   const handing = agentConfigured() && !all.some((f) => f.key === "webhook.transport");
   const returns = await returnsTold(now);
   const holds = await savedHolds();
   const sent: string[] = [];
+  const closed: string[] = [];
+  const attempted: Record<string, AlertDelivery> = {};
+  const deliveryErrors: unknown[] = [];
+  const at = new Date(now).toISOString();
+  async function tell(key: string, title: string, lines: string[], id?: string): Promise<AlertDelivery> {
+    let status: AlertDelivery;
+    try {
+      status = await deliver(title, lines, id);
+    } catch (error) {
+      status = "failed";
+      deliveryErrors.push(error);
+    }
+    attempted[key] = status;
+    if (status === "sent") sent.push(key);
+    return status;
+  }
   async function tellPrivate(key: string, entry: AlertEntry, message: ReturnType<typeof formatAlert>, recovery = false) {
     const notice = entry.privateNotice ?? { ...message, id: `alert-private-${randomUUID()}`, recovery };
     if (!entry.privateNotice) {
@@ -632,10 +683,14 @@ export async function checkAlerts(now = Date.now()) {
       await saveAlertEntry(key, entry);
       state[key] = entry;
     }
-    if (await sendAlert(notice.title, notice.lines, notice.id) === "pending") return;
-    if (notice.recovery) delete state[key];
-    else state[key] = { ...entry, sentAt: new Date(now).toISOString(), privateNotice: undefined };
-    sent.push(notice.recovery ? `${key}:recovered` : key);
+    const status = await tell(notice.recovery ? `${key}:recovered` : key, notice.title, notice.lines, notice.id);
+    if (notice.recovery && (status === "sent" || status === "disabled")) {
+      delete state[key];
+      closed.push(key);
+      return;
+    }
+    state[key] = { ...entry, delivery: { at, status },
+      ...(status === "sent" ? { sentAt: at, privateNotice: undefined } : status === "disabled" ? { privateNotice: undefined } : {}) };
   }
   for (const [key, entry] of Object.entries(state)) {
     if (entry.privateNotice) await tellPrivate(key, entry, entry.privateNotice);
@@ -662,15 +717,14 @@ export async function checkAlerts(now = Date.now()) {
         const earlier = open || returns[f.key] ? 0 : await handoffs(f.key, new Date(now - DAY_MS));
         if (earlier >= RETURNS - 1) {
           const msg = formatReturn(f, earlier + 1);
-          await sendAlert(msg.title, msg.lines);
-          returns[f.key] = new Date(now).toISOString();
-          sent.push(`${f.key}:repeated`);
+          if (await tell(`${f.key}:repeated`, msg.title, msg.lines) === "sent") returns[f.key] = at;
         }
         state[f.key] = { title: f.title, since: open?.since ?? (f.since ?? new Date(now)).toISOString(), handedAt };
         continue;
       }
     }
     if (open?.sentAt && now - Date.parse(open.sentAt) <= REPEAT_MS[f.level] && !escalated(open, f)) continue;
+    if (open?.delivery?.status === "disabled" && deliver === sendAlert && !feishuInternalEnabled()) continue;
     const since = open ? new Date(open.since) : (f.since ?? new Date(now));
     // Claim AI was notified only after the hub actually accepts this incident's wake; persist the occurrence
     // timestamp first so a failed owner send or crash after waking cannot mint a second incident ID on retry.
@@ -695,9 +749,8 @@ export async function checkAlerts(now = Date.now()) {
       await tellPrivate(f.key, { ...entry, privateOwner: true }, msg);
       continue;
     }
-    await sendAlert(msg.title, msg.lines);
-    state[f.key] = { ...entry, sentAt: new Date(now).toISOString(), level: f.level };
-    sent.push(f.key);
+    const status = await tell(f.key, msg.title, msg.lines);
+    state[f.key] = { ...entry, delivery: { at, status }, ...(status === "sent" ? { sentAt: at, level: f.level } : {}) };
   }
   for (const f of all) {
     const open = state[f.key];
@@ -708,13 +761,19 @@ export async function checkAlerts(now = Date.now()) {
     state[f.key] = f.settles ? { ...entry, settles: f.settles } : entry;
   }
   const found = new Set(all.map((f) => f.key));
-  const dailies = await settleDailies(state, found, now);
-  sent.push(...dailies.sent);
+  const missingDailies = await settleDailies(state, found, now, async (key, date) => {
+    const status = await tell(`${key}:expired`, `${date} 的日报没能补出，停止提醒`, [`读者看不到 ${date} 的日报；缺期从 ${beijingStamp(new Date(state[key]!.since))} 起，已超出七天的检查范围`]);
+    if (status === "sent" || status === "disabled") return true;
+    const open = state[key]!;
+    state[key] = { ...open, delivery: { at, status } };
+    return false;
+  });
   for (const [key, open] of Object.entries(state)) {
-    if (found.has(key) || dailies.missing.has(key) || open.privateNotice) continue;
+    if (found.has(key) || missingDailies.has(key) || open.privateNotice) continue;
     // An agent-only incident was never told to the owner, so clearing it stays quiet too.
     if (open.agentOnly || !open.sentAt) {
       delete state[key];
+      closed.push(key);
       continue;
     }
     // Gone for less than its settling time, counted from the first round that no longer found it: it may
@@ -732,10 +791,13 @@ export async function checkAlerts(now = Date.now()) {
     const [dropped] = key === "deliveries.failed" ? await sql`SELECT count(*)::int AS n FROM deliveries d
       WHERE d.status IN ('failed','skipped') AND d.updated_at>${new Date(Date.parse(open.since)-86400_000)}
         AND EXISTS(SELECT 1 FROM audit_log a WHERE a.action='delivery.drop' AND a.subject='delivery:' || d.id AND a.created_at>=d.updated_at)` : [];
-    if (dropped?.n) await sendAlert(`已结束跟进：${open.title}`, [`${dropped.n} 条旧通知已决定不再补发，未确认送达`]);
-    else await sendAlert(msg.title, msg.lines);
-    sent.push(`${key}:${dropped?.n ? "closed" : "recovered"}`);
-    delete state[key];
+    const status = dropped?.n
+      ? await tell(`${key}:closed`, `已结束跟进：${open.title}`, [`${dropped.n} 条旧通知已决定不再补发，未确认送达`])
+      : await tell(`${key}:recovered`, msg.title, msg.lines);
+    if (status === "sent" || status === "disabled") {
+      delete state[key];
+      closed.push(key);
+    } else state[key] = { ...open, delivery: { at, status } };
   }
   await sql`INSERT INTO settings (key, value, updated_by) VALUES ('alerts.state', ${sql.json(state as never)}, 'alerts')
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
@@ -747,7 +809,9 @@ export async function checkAlerts(now = Date.now()) {
     await wakeAgent({ ...f, since: new Date(state[f.key]!.since) }, now);
   }
   await flushAgentEvents();
-  return { open: Object.keys(state), sent };
+  if (deliveryErrors.length === 1) throw deliveryErrors[0];
+  if (deliveryErrors.length > 1) throw new AggregateError(deliveryErrors, `${deliveryErrors.length} operations alerts failed to send`);
+  return { open: Object.keys(state), closed, sent, attempted };
 }
 
 /**
@@ -826,8 +890,8 @@ export async function sendDigest(now = Date.now()) {
   // Once the hub has the list, the agent works through it alone and passes on what is still the owner's. Without
   // an agent, or when the list did not get through, the owner gets it as before.
   const taken = found.some(f => !dismissed[f.key]) && await wakeDigest(beijingDate(now), lines.length || found.length);
-  const toldOwner = lines.length > 0 && !taken;
-  if (toldOwner) await sendAlert(`📋 系统日报 · ${beijingDay(now)}`, ["以下事项需要跟进，具体影响见各条说明；可把整条转给 AI 处理。", ...lines]);
+  const toldOwner = lines.length > 0 && !taken
+    && await sendAlert(`📋 系统日报 · ${beijingDay(now)}`, ["以下事项需要跟进，具体影响见各条说明；可把整条转给 AI 处理。", ...lines]) === "sent";
   await flushAgentEvents();
   return { items: lines.length, toldOwner };
 }

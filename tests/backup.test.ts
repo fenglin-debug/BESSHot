@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import fsp, { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, beforeEach, test } from "node:test";
@@ -16,7 +17,7 @@ import { promisify } from "node:util";
 import sharp from "sharp";
 import { config } from "@aihot/backend/config";
 import { closeDb, sql } from "@aihot/backend/db";
-import { runBackup } from "@aihot/backend/operations/backup";
+import { readLocalBackupManifest, runBackup, type BackupSummary, type RemoteBackupManifest } from "@aihot/backend/operations/backup";
 import { submitFeedback } from "@aihot/backend/operations/feedback";
 
 const run = promisify(execFile);
@@ -64,10 +65,17 @@ after(async () => {
   for (const root of roots) await rm(root, { recursive: true, force: true });
 });
 
-async function extractSavedFiles() {
+function summaryKey(summary: BackupSummary, suffix: ".dump" | ".tar.gz"): string {
+  const key = summary.objects?.find(object => object.key.endsWith(suffix))?.key;
+  assert.ok(key, `backup summary must include a ${suffix} object`);
+  return key;
+}
+
+async function extractSavedFiles(summary: BackupSummary) {
   const destination = await mkdtemp(path.join(tmpdir(), "aihot-backup-restored-"));
   roots.push(destination);
-  const archive = objects.get(`monthly/${stem}-files-202611010400.tar.gz`);
+  const archiveKey = summaryKey(summary, ".tar.gz");
+  const archive = objects.get(archiveKey);
   assert.ok(archive, "backup must supply the real file archive");
   const archivePath = path.join(destination, "files.tar.gz");
   await writeFile(archivePath, archive);
@@ -87,8 +95,8 @@ test("a real paired restore opens a feedback screenshot when forwarding is disab
   const [external] = await sql<{ id: number }[]>`INSERT INTO feedback (content, source_hash, screenshot_key) VALUES ('Fictional external reference', ${`external:${T}`}, ${externalKey}) RETURNING id`;
   const summary = await runBackup(NOW);
   assert.equal(summary.uploaded, true);
-  const { destination, data } = await extractSavedFiles();
-  const dump = objects.get(`monthly/${stem}-202611010400.dump`);
+  const { destination, data } = await extractSavedFiles(summary);
+  const dump = objects.get(summaryKey(summary, ".dump"));
   assert.ok(dump, "backup must supply the real database dump");
   const dumpPath = path.join(destination, "database.dump");
   await writeFile(dumpPath, dump);
@@ -130,8 +138,8 @@ async function save(relative: string, data = PNG) {
 
 test("raw analytics events stay out of the dump, every other table's rows go in", async () => {
   // The privacy notice keeps raw analytics events 30 days; a backup lives up to 100.
-  await runBackup(NOW);
-  const dump = objects.get(`monthly/${stem}-202611010400.dump`);
+  const summary = await runBackup(NOW);
+  const dump = objects.get(summaryKey(summary, ".dump"));
   assert.ok(dump, "backup must supply the real database dump");
   const dumpPath = path.join(config.dataDir, "listed.dump");
   await writeFile(dumpPath, dump);
@@ -145,6 +153,36 @@ test("raw analytics events stay out of the dump, every other table's rows go in"
   if (visitors) assert.match(stdout, / TABLE DATA public visitor_states /);
 });
 
+test("a dump with a readable directory and truncated data is never published", { skip: process.platform === "win32" }, async () => {
+  const bin = path.join(config.dataDir, "truncated-dump-bin");
+  await mkdir(bin);
+  const wrapper = path.join(bin, "pg_dump");
+  const realDump = (await run("sh", ["-c", "command -v pg_dump"])).stdout.trim();
+  await writeFile(wrapper, `#!/bin/sh
+set -eu
+"$REAL_BACKUP_DUMP" "$@"
+until [ "$1" = "--file" ]; do shift; done
+archive="$2"
+truncate -s -1024 "$archive"
+pg_restore --list "$archive" > /dev/null
+`);
+  await chmod(wrapper, 0o700);
+  const originalPath = process.env.PATH!;
+  process.env.PATH = bin + path.delimiter + originalPath;
+  process.env.REAL_BACKUP_DUMP = realDump;
+  try {
+    await sql`CREATE TABLE backup_archive_payload (bytes bytea NOT NULL)`;
+    await sql`INSERT INTO backup_archive_payload VALUES (${randomBytes(64_000)})`;
+    await assert.rejects(runBackup(NOW), /pg_restore --exit-on-error/);
+    assert.equal(objects.size, 0, "a corrupt dump does not reach the remote store");
+    assert.equal(await readLocalBackupManifest(path.join(config.dataDir, "backups"), stem), null);
+  } finally {
+    process.env.PATH = originalPath;
+    delete process.env.REAL_BACKUP_DUMP;
+    await sql`DROP TABLE IF EXISTS backup_archive_payload`;
+  }
+});
+
 test("both attachment roots restore nested paths and bytes, without caches or previous backups", async () => {
   const upload = Buffer.from("fictional uploaded file");
   await save("uploads/nested/user-file.bin", upload);
@@ -152,12 +190,28 @@ test("both attachment roots restore nested paths and bytes, without caches or pr
   for (const dir of ["imgcache", "ogcache", "backups"]) await save(`${dir}/excluded.bin`, Buffer.from("not an attachment"));
   const summary = await runBackup(NOW);
   assert.equal(summary.uploaded, true);
-  const { data } = await extractSavedFiles();
+  const { data } = await extractSavedFiles(summary);
   assert.deepEqual((await readdir(data)).sort(), ["feedback-screenshots", "uploads"]);
   assert.deepEqual(await readFile(path.join(data, "uploads/nested/user-file.bin")), upload);
   assert.deepEqual(await readFile(path.join(data, "feedback-screenshots/local.png")), PNG);
-  assert.deepEqual([...objects.keys()].sort(), ["monthly"].flatMap(prefix => [`${prefix}/${stem}-202611010400.dump`, `${prefix}/${stem}-files-202611010400.tar.gz`]).sort());
-  for (const object of summary.objects) assert.equal(object.sha256, createHash("sha256").update(objects.get(object.key)!).digest("hex"));
+  const dumpKey = summaryKey(summary, ".dump");
+  const filesKey = summaryKey(summary, ".tar.gz");
+  assert.match(dumpKey, new RegExp(`^monthly/${stem}-202611010400-[0-9a-f]{8}\\.dump$`));
+  assert.match(filesKey, new RegExp(`^monthly/${stem}-files-202611010400-[0-9a-f]{8}\\.tar\\.gz$`));
+  assert.equal(
+    dumpKey.slice(`monthly/${stem}-`.length, -".dump".length),
+    filesKey.slice(`monthly/${stem}-files-`.length, -".tar.gz".length),
+  );
+  assert.ok(summary.manifest, "complete backup must upload a remote completion manifest");
+  assert.match(summary.manifest.key, new RegExp(`^monthly/${stem}-202611010400-[0-9a-f]{8}\\.json$`));
+  assert.deepEqual([...objects.keys()].sort(), [dumpKey, filesKey, summary.manifest.key].sort());
+  const remoteManifest = JSON.parse(objects.get(summary.manifest.key)!.toString("utf8")) as RemoteBackupManifest;
+  assert.equal(remoteManifest.version, 1);
+  assert.equal(remoteManifest.complete, true);
+  assert.equal(remoteManifest.dump.key, dumpKey);
+  assert.equal(remoteManifest.files?.key, filesKey);
+  assert.equal(summary.manifest.sha256, createHash("sha256").update(objects.get(summary.manifest.key)!).digest("hex"));
+  for (const object of summary.objects ?? []) assert.equal(object.sha256, createHash("sha256").update(objects.get(object.key)!).digest("hex"));
 });
 
 
@@ -167,9 +221,18 @@ for (const dirs of [[], ["uploads", "feedback-screenshots"], ["uploads/empty/nes
     for (const dir of dirs) await mkdir(path.join(config.dataDir, dir), { recursive: true });
     const summary = await runBackup(NOW);
     assert.equal(summary.uploaded, true);
-    assert.equal(summary.objects.length, 1);
-    assert.ok(summary.objects[0]!.key.endsWith(".dump"));
-    assert.equal((await readdir(path.join(config.dataDir, "backups"))).length, 1);
+    assert.equal(summary.objects?.length, 1);
+    assert.ok(summary.objects![0]!.key.endsWith(".dump"));
+    assert.ok(summary.manifest, "attachment-free complete backup must still upload a completion manifest");
+    const remoteManifest = JSON.parse(objects.get(summary.manifest.key)!.toString("utf8")) as RemoteBackupManifest;
+    assert.equal(remoteManifest.complete, true);
+    assert.equal(remoteManifest.files, null);
+    assert.equal(remoteManifest.dump.key, summary.objects![0]!.key);
+    assert.equal(remoteManifest.dump.sha256, summary.objects![0]!.sha256);
+    const entries = await readdir(path.join(config.dataDir, "backups"));
+    assert.deepEqual(entries.sort(), [path.basename(summary.objects![0]!.key), `${stem}-latest.json`].sort());
+    const manifest = await readLocalBackupManifest();
+    assert.equal(manifest?.latest.files, null);
   });
 }
 
@@ -234,11 +297,13 @@ exec "$BACKUP_TEST_TAR" "$@"
 
 test("packing retries once and a successful retry preserves the screenshot", async () => {
   await save("feedback-screenshots/retry.png");
+  let summary!: BackupSummary;
   await withPackingFailures(1, async count => {
-    assert.equal((await runBackup(NOW)).uploaded, true);
+    summary = await runBackup(NOW);
+    assert.equal(summary.uploaded, true);
     assert.equal(await count(), 2);
   });
-  const { data } = await extractSavedFiles();
+  const { data } = await extractSavedFiles(summary);
   assert.deepEqual(await readFile(path.join(data, "feedback-screenshots/retry.png")), PNG);
 });
 
@@ -260,8 +325,15 @@ test("persistent packing failure still sends the database and reports incomplete
 
 test("local retention keeps the latest dump/archive pair without deleting source attachments", async () => {
   await save("feedback-screenshots/retained.png");
-  for (const day of [1, 2, 3, 4]) await runBackup(new Date(`2026-11-0${day}T04:00:00Z`));
-  assert.deepEqual((await readdir(path.join(config.dataDir, "backups"))).sort(), [`${stem}-202611040400.dump`, `${stem}-files-202611040400.tar.gz`].sort());
+  let lastSummary!: BackupSummary;
+  for (const day of [1, 2, 3, 4]) lastSummary = await runBackup(new Date(`2026-11-0${day}T04:00:00Z`));
+  const expectedDump = path.basename(summaryKey(lastSummary, ".dump"));
+  const expectedFiles = path.basename(summaryKey(lastSummary, ".tar.gz"));
+  assert.deepEqual((await readdir(path.join(config.dataDir, "backups"))).sort(), [expectedDump, expectedFiles, `${stem}-latest.json`].sort());
+  const manifest = await readLocalBackupManifest();
+  assert.equal(manifest?.latest.dump, expectedDump);
+  assert.equal(manifest?.latest.files, expectedFiles);
+  assert.equal(manifest?.lastUploaded?.id, manifest?.latest.id);
   assert.deepEqual(await readFile(path.join(config.dataDir, "feedback-screenshots/retained.png")), PNG);
 });
 
@@ -399,7 +471,10 @@ test("packing failure after a complete prior backup preserves yesterday's paired
   const [fbRow] = await sql<{ screenshot_key: string }[]>`SELECT screenshot_key FROM feedback WHERE id = ${id}`;
   const uploadBytes = Buffer.from("day1-upload-bytes");
   await save("uploads/day1.bin", uploadBytes);
-  assert.equal((await runBackup(day1)).uploaded, true);
+  const day1Summary = await runBackup(day1);
+  assert.equal(day1Summary.uploaded, true);
+  const day1DumpName = path.basename(summaryKey(day1Summary, ".dump"));
+  const day1FilesName = path.basename(summaryKey(day1Summary, ".tar.gz"));
 
   await save("uploads/day2.bin", Buffer.from("day2-upload-bytes"));
   await withPackingFailures(2, async count => {
@@ -408,13 +483,13 @@ test("packing failure after a complete prior backup preserves yesterday's paired
   }, { corruptTarget: true });
 
   const backupDir = path.join(config.dataDir, "backups");
-  assert.deepEqual((await readdir(backupDir)).sort(), [`${stem}-202611020400.dump`, `${stem}-files-202611020400.tar.gz`].sort());
+  assert.deepEqual((await readdir(backupDir)).sort(), [day1DumpName, day1FilesName, `${stem}-latest.json`].sort());
 
   const destination = await mkdtemp(path.join(tmpdir(), "aihot-backup-day1-"));
   roots.push(destination);
   const restoredData = path.join(destination, "data");
   await mkdir(restoredData);
-  await run("tar", ["-xzf", path.join(backupDir, `${stem}-files-202611020400.tar.gz`), "-C", restoredData]);
+  await run("tar", ["-xzf", path.join(backupDir, day1FilesName), "-C", restoredData]);
 
   const dbName = `${new URL(config.databaseUrl).pathname.slice(1)}_pair_test`;
   assert.match(dbName, /^[a-z0-9_]+_test$/);
@@ -422,7 +497,7 @@ test("packing failure after a complete prior backup preserves yesterday's paired
   databases.add(dbName);
   const restoredUrl = new URL(config.databaseUrl);
   restoredUrl.pathname = `/${dbName}`;
-  await run("pg_restore", ["--exit-on-error", "--no-owner", "--dbname", restoredUrl.href, path.join(backupDir, `${stem}-202611020400.dump`)], { maxBuffer: 16 * 1024 * 1024 });
+  await run("pg_restore", ["--exit-on-error", "--no-owner", "--dbname", restoredUrl.href, path.join(backupDir, day1DumpName)], { maxBuffer: 16 * 1024 * 1024 });
 
   await run(process.execPath, ["--input-type=module", "--eval", `
     import assert from "node:assert/strict";
@@ -474,7 +549,7 @@ test("with Feishu forwarding enabled, backup keeps DB-referenced local screensho
   const summary = await runBackup(NOW);
   assert.equal(summary.uploaded, true);
 
-  const { data } = await extractSavedFiles();
+  const { data } = await extractSavedFiles(summary);
   assert.deepEqual(await readdir(path.join(data, "feedback-screenshots")), [keptName]);
   assert.deepEqual(await readFile(path.join(data, "feedback-screenshots", keptName)), PNG);
 });
@@ -536,8 +611,9 @@ exec ${JSON.stringify(realDump)} "$@"
   process.env.PATH = `${binDir}:${prevPath}`;
   process.env.MID_DUMP_FB_ID = String(id);
   process.env.MID_DUMP_DATA_DIR = config.dataDir;
+  let summary!: BackupSummary;
   try {
-    const summary = await runBackup(NOW);
+    summary = await runBackup(NOW);
     assert.equal(summary.uploaded, true);
   } finally {
     delete process.env.MID_DUMP_FB_ID;
@@ -550,8 +626,8 @@ exec ${JSON.stringify(realDump)} "$@"
   const destination = await mkdtemp(path.join(tmpdir(), "aihot-mid-dump-"));
   roots.push(destination);
   const dumpPath = path.join(destination, "mid.dump");
-  await writeFile(dumpPath, objects.get(`monthly/${stem}-202611010400.dump`)!);
-  const { data } = await extractSavedFiles();
+  await writeFile(dumpPath, objects.get(summaryKey(summary, ".dump"))!);
+  const { data } = await extractSavedFiles(summary);
   const dbName = `${new URL(config.databaseUrl).pathname.slice(1)}_mid_test`;
   await sql.unsafe(`CREATE DATABASE "${dbName}"`);
   databases.add(dbName);
@@ -588,7 +664,10 @@ test("missing referenced local screenshot fails backup and preserves prior backu
   const day1 = new Date("2026-11-04T04:00:00Z");
   const day2 = new Date("2026-11-05T04:00:00Z");
   await save("uploads/day1-missing-test.bin", Buffer.from("ok"));
-  assert.equal((await runBackup(day1)).uploaded, true);
+  const day1Summary = await runBackup(day1);
+  assert.equal(day1Summary.uploaded, true);
+  const day1DumpName = path.basename(summaryKey(day1Summary, ".dump"));
+  const day1FilesName = path.basename(summaryKey(day1Summary, ".tar.gz"));
 
   process.env.FEISHU_INTERNAL_ENABLED = "false";
   const { id } = await submitFeedback({ content: `Missing shot ${T}`, screenshot: { mime: "image/png", data: PNG }, ip: "203.0.113.224", userAgent: `test-${T}` });
@@ -600,42 +679,424 @@ test("missing referenced local screenshot fails backup and preserves prior backu
   await assert.rejects(runBackup(day2), /missing referenced feedback screenshot/);
   const [row] = await sql`SELECT value FROM settings WHERE key = 'backup.last'`;
   assert.equal(row!.value.uploaded, false);
-  assert.deepEqual((await readdir(path.join(config.dataDir, "backups"))).sort(), [`${stem}-202611040400.dump`, `${stem}-files-202611040400.tar.gz`].sort());
+  assert.deepEqual((await readdir(path.join(config.dataDir, "backups"))).sort(), [day1DumpName, day1FilesName, `${stem}-latest.json`].sort());
 });
 
-test("same-minute backup retry failure preserves the first verified dump and archive", async () => {
-  await save("feedback-screenshots/same-minute.png");
-  assert.equal((await runBackup(NOW)).uploaded, true);
-  const backupDir = path.join(config.dataDir, "backups");
-  const expectedFiles = [`${stem}-202611010400.dump`, `${stem}-files-202611010400.tar.gz`].sort();
-  assert.deepEqual((await readdir(backupDir)).sort(), expectedFiles);
-  const firstDump = await readFile(path.join(backupDir, `${stem}-202611010400.dump`));
-  const firstTar = await readFile(path.join(backupDir, `${stem}-files-202611010400.tar.gz`));
+test("same-minute retry failure across packing, partial upload, or local rename never mixes dump and archive pairs", async () => {
+  const { id: idA } = await submitFeedback({
+    content: `Same minute A ${T}`,
+    screenshot: { mime: "image/png", data: PNG },
+    ip: "203.0.113.225",
+    userAgent: `test-${T}`,
+  });
+  const [rowA] = await sql<{ screenshot_key: string }[]>`SELECT screenshot_key FROM feedback WHERE id = ${idA}`;
+  const summary1 = await runBackup(NOW);
+  assert.equal(summary1.uploaded, true);
+  const key1Dump = summaryKey(summary1, ".dump");
+  const key1Files = summaryKey(summary1, ".tar.gz");
+  const remoteDump1 = Buffer.from(objects.get(key1Dump)!);
+  const remoteFiles1 = Buffer.from(objects.get(key1Files)!);
 
+  const backupDir = path.join(config.dataDir, "backups");
+  const manifest1 = await readLocalBackupManifest(backupDir);
+  assert.ok(manifest1);
+  assert.equal(manifest1.latest.uploaded, true);
+  assert.equal(manifest1.lastUploaded?.id, manifest1.latest.id);
+  const localDump1 = await readFile(path.join(backupDir, manifest1.latest.dump));
+  const localFiles1 = await readFile(path.join(backupDir, manifest1.latest.files!));
+
+  // Add screenshot B, then retry within the exact same minute.
+  const pngB = await sharp({ create: { width: 6, height: 6, channels: 3, background: "#2060c0" } }).png().toBuffer();
+  const { id: idB } = await submitFeedback({
+    content: `Same minute B ${T}`,
+    screenshot: { mime: "image/png", data: pngB },
+    ip: "203.0.113.226",
+    userAgent: `test-${T}`,
+  });
+
+  // (a) Packing failure in the same minute keeps remote pair 1 and local pair 1 untouched.
   await withPackingFailures(2, async (count) => {
     await assert.rejects(runBackup(NOW), /database backed up, but the file archive failed: fictional packing failure/);
     assert.equal(await count(), 2);
   }, { corruptTarget: true });
 
-  assert.deepEqual((await readdir(backupDir)).sort(), expectedFiles);
-  assert.deepEqual(await readFile(path.join(backupDir, `${stem}-202611010400.dump`)), firstDump);
-  assert.deepEqual(await readFile(path.join(backupDir, `${stem}-files-202611010400.tar.gz`)), firstTar);
-});
+  assert.deepEqual(objects.get(key1Dump), remoteDump1);
+  assert.deepEqual(objects.get(key1Files), remoteFiles1);
+  assert.ok(summary1.manifest);
+  assert.ok([...objects.keys()].some(k => k !== key1Dump && k.endsWith(".dump")), "run 2 dump must have a distinct remote key");
+  assert.ok(![...objects.keys()].some(k => k !== key1Files && k.endsWith(".tar.gz")));
+  assert.deepEqual([...objects.keys()].filter(k => k.endsWith(".json")), [summary1.manifest.key], "packing failure must not upload a completion manifest");
+  assert.deepEqual((await readdir(backupDir)).sort(), [manifest1.latest.dump, manifest1.latest.files!, `${stem}-latest.json`].sort());
+  assert.deepEqual(await readFile(path.join(backupDir, manifest1.latest.dump)), localDump1);
+  assert.deepEqual(await readFile(path.join(backupDir, manifest1.latest.files!)), localFiles1);
 
-test("object store upload failure preserves the previous local backup pair", async () => {
-  const day1 = new Date("2026-11-06T04:00:00Z");
-  const day2 = new Date("2026-11-07T04:00:00Z");
-  await save("uploads/keep-on-403.bin", Buffer.from("v1"));
-  assert.equal((await runBackup(day1)).uploaded, true);
-
+  // (b) Remote .dump upload succeeds (200) while .tar.gz fails (403) in the same minute.
   const prevFetch = globalThis.fetch;
-  globalThis.fetch = (async () => new Response("AccessDenied", { status: 403 })) as typeof fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    assert.equal(url.origin, "https://backup.invalid");
+    if (url.pathname.endsWith(".tar.gz")) {
+      return new Response("AccessDenied", { status: 403 });
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of init!.body as unknown as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
+    objects.set(url.pathname.slice(1), Buffer.concat(chunks));
+    return new Response(null, { status: 200 });
+  }) as typeof fetch;
   try {
-    await save("uploads/keep-on-403.bin", Buffer.from("v2"));
-    await assert.rejects(runBackup(day2), /HTTP 403/);
+    await assert.rejects(runBackup(NOW), /HTTP 403/);
   } finally {
     globalThis.fetch = prevFetch;
   }
 
-  assert.deepEqual((await readdir(path.join(config.dataDir, "backups"))).sort(), [`${stem}-202611060400.dump`, `${stem}-files-202611060400.tar.gz`].sort());
+  // Remote pair 1 is still intact and self-consistent: restore it into a fresh DB and check it contains A, not B.
+  assert.deepEqual(objects.get(key1Dump), remoteDump1);
+  assert.deepEqual(objects.get(key1Files), remoteFiles1);
+  assert.deepEqual([...objects.keys()].filter(k => k.endsWith(".json")), [summary1.manifest.key], "partial upload must not upload a completion manifest");
+  const manifest3 = await readLocalBackupManifest(backupDir);
+  assert.ok(manifest3);
+  assert.equal(manifest3.lastUploaded?.id, manifest1.latest.id);
+  assert.notEqual(manifest3.latest.id, manifest1.latest.id);
+  assert.equal(manifest3.latest.uploaded, false);
+  assert.match(manifest3.latest.uploadError ?? "", /HTTP 403/);
+  assert.deepEqual(
+    (await readdir(backupDir)).sort(),
+    [manifest1.latest.dump, manifest1.latest.files!, manifest3.latest.dump, manifest3.latest.files!, `${stem}-latest.json`].sort(),
+  );
+
+  const remoteRestoreDir = await mkdtemp(path.join(tmpdir(), "aihot-same-min-restore-"));
+  roots.push(remoteRestoreDir);
+  const remoteDumpPath = path.join(remoteRestoreDir, "pair1.dump");
+  await writeFile(remoteDumpPath, objects.get(key1Dump)!);
+  const remoteTarPath = path.join(remoteRestoreDir, "pair1.tar.gz");
+  await writeFile(remoteTarPath, objects.get(key1Files)!);
+  const remoteData = path.join(remoteRestoreDir, "data");
+  await mkdir(remoteData);
+  await run("tar", ["-xzf", remoteTarPath, "-C", remoteData]);
+  const dbName = `${new URL(config.databaseUrl).pathname.slice(1)}_same_min_test`;
+  await sql.unsafe(`CREATE DATABASE "${dbName}"`);
+  databases.add(dbName);
+  const restoredUrl = new URL(config.databaseUrl);
+  restoredUrl.pathname = `/${dbName}`;
+  await run("pg_restore", ["--exit-on-error", "--no-owner", "--dbname", restoredUrl.href, remoteDumpPath], { maxBuffer: 16 * 1024 * 1024 });
+  await run(process.execPath, ["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    import { readFile } from "node:fs/promises";
+    import { feedbackScreenshot } from "@aihot/backend/admin/feedback";
+    import { closeDb, sql } from "@aihot/backend/db";
+    try {
+      const [a] = await sql\`SELECT screenshot_key FROM feedback WHERE id = \${Number(process.env.ID_A)}\`;
+      const [b] = await sql\`SELECT screenshot_key FROM feedback WHERE id = \${Number(process.env.ID_B)}\`;
+      assert.equal(a?.screenshot_key, process.env.KEY_A);
+      assert.equal(b, undefined);
+      const file = await feedbackScreenshot(Number(process.env.ID_A));
+      assert.ok(file);
+      assert.deepEqual(await readFile(file), Buffer.from(process.env.BYTES_A, "base64"));
+    } finally { await closeDb(); }
+  `], {
+    cwd: path.resolve(import.meta.dirname, ".."),
+    env: { ...process.env, DATABASE_URL: restoredUrl.href, AIHOT_DATA_DIR: remoteData, ID_A: String(idA), ID_B: String(idB), KEY_A: rowA!.screenshot_key, BYTES_A: PNG.toString("base64") },
+  });
+
+  // (c) Local .tar.gz rename fails after .dump rename succeeds -> .dump is rolled back, manifest unchanged.
+  const origRename = fsp.rename;
+  let injectedRenameFired = false;
+  fsp.rename = (async (oldPath: Parameters<typeof origRename>[0], newPath: Parameters<typeof origRename>[1]) => {
+    if (String(newPath).endsWith(".tar.gz") && String(oldPath).includes(".tmp-")) {
+      injectedRenameFired = true;
+      throw Object.assign(new Error("injected local tar rename failure"), { code: "EIO" });
+    }
+    return origRename(oldPath, newPath);
+  }) as typeof fsp.rename;
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(runBackup(NOW), /injected local tar rename failure/);
+  } finally {
+    fsp.rename = origRename;
+    syncBuiltinESMExports();
+  }
+  assert.equal(injectedRenameFired, true, "the injected rename failure hook must execute");
+  assert.deepEqual(
+    (await readdir(backupDir)).sort(),
+    [manifest1.latest.dump, manifest1.latest.files!, manifest3.latest.dump, manifest3.latest.files!, `${stem}-latest.json`].sort(),
+  );
+  assert.deepEqual(await readLocalBackupManifest(backupDir), manifest3);
+});
+
+test("object store upload failure preserves the previous local backup pair and bounds failed sets", async () => {
+  const day1 = new Date("2026-11-06T04:00:00Z");
+  const day2 = new Date("2026-11-07T04:00:00Z");
+  const day3 = new Date("2026-11-08T04:00:00Z");
+  const day4 = new Date("2026-11-09T04:00:00Z");
+  const backupDir = path.join(config.dataDir, "backups");
+
+  await save("uploads/keep-on-403.bin", Buffer.from("v1"));
+  assert.equal((await runBackup(day1)).uploaded, true);
+  const m1 = await readLocalBackupManifest(backupDir);
+  assert.ok(m1);
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("AccessDenied", { status: 403 })) as typeof fetch;
+  let m2!: NonNullable<Awaited<ReturnType<typeof readLocalBackupManifest>>>;
+  let m3!: NonNullable<Awaited<ReturnType<typeof readLocalBackupManifest>>>;
+  try {
+    await save("uploads/keep-on-403.bin", Buffer.from("v2"));
+    await assert.rejects(runBackup(day2), /HTTP 403/);
+    m2 = (await readLocalBackupManifest(backupDir))!;
+    assert.equal(m2.lastUploaded?.id, m1.latest.id);
+    assert.equal(m2.latest.uploaded, false);
+    assert.match(m2.latest.uploadError ?? "", /403/);
+    assert.deepEqual(
+      (await readdir(backupDir)).sort(),
+      [m1.latest.dump, m1.latest.files!, m2.latest.dump, m2.latest.files!, `${stem}-latest.json`].sort(),
+    );
+
+    await save("uploads/keep-on-403.bin", Buffer.from("v3"));
+    await assert.rejects(runBackup(day3), /HTTP 403/);
+    m3 = (await readLocalBackupManifest(backupDir))!;
+    assert.equal(m3.lastUploaded?.id, m1.latest.id);
+    assert.notEqual(m3.latest.id, m2.latest.id);
+    assert.deepEqual(
+      (await readdir(backupDir)).sort(),
+      [m1.latest.dump, m1.latest.files!, m3.latest.dump, m3.latest.files!, `${stem}-latest.json`].sort(),
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  await save("uploads/keep-on-403.bin", Buffer.from("v4"));
+  const s4 = await runBackup(day4);
+  assert.equal(s4.uploaded, true);
+  const m4 = await readLocalBackupManifest(backupDir);
+  assert.ok(m4);
+  assert.equal(m4.lastUploaded?.id, m4.latest.id);
+  assert.deepEqual((await readdir(backupDir)).sort(), [m4.latest.dump, m4.latest.files!, `${stem}-latest.json`].sort());
+});
+
+test("first backup upload failure on an empty backup directory preserves the verified local pair for restore", async () => {
+  const day1 = new Date("2026-11-10T04:00:00Z");
+  const day2 = new Date("2026-11-11T04:00:00Z");
+  const content = `Empty dir 403 backup ${T}`;
+  const { id } = await submitFeedback({ content, screenshot: { mime: "image/png", data: PNG }, ip: "203.0.113.227", userAgent: `test-${T}` });
+  const [fbRow] = await sql<{ screenshot_key: string }[]>`SELECT screenshot_key FROM feedback WHERE id = ${id}`;
+  await save("uploads/first-403.bin", Buffer.from("first-403-bytes"));
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response("AccessDenied", { status: 403 })) as typeof fetch;
+  try {
+    await assert.rejects(runBackup(day1), /HTTP 403/);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  const backupDir = path.join(config.dataDir, "backups");
+  const manifest = await readLocalBackupManifest(backupDir);
+  assert.ok(manifest, "manifest must record the verified local pair even when first upload fails");
+  assert.equal(manifest.latest.uploaded, false);
+  assert.match(manifest.latest.uploadError ?? "", /403/);
+  assert.equal(manifest.lastUploaded, undefined);
+  assert.ok(manifest.latest.files);
+  assert.deepEqual((await readdir(backupDir)).sort(), [manifest.latest.dump, manifest.latest.files, `${stem}-latest.json`].sort());
+
+  const [settingRow] = await sql`SELECT value FROM settings WHERE key = 'backup.last'`;
+  assert.equal(settingRow!.value.uploaded, false);
+  assert.match(settingRow!.value.uploadError ?? "", /403/);
+
+  const destination = await mkdtemp(path.join(tmpdir(), "aihot-first-403-restore-"));
+  roots.push(destination);
+  const restoredData = path.join(destination, "data");
+  await mkdir(restoredData);
+  await run("tar", ["-xzf", path.join(backupDir, manifest.latest.files), "-C", restoredData]);
+  const dbName = `${new URL(config.databaseUrl).pathname.slice(1)}_first403_test`;
+  await sql.unsafe(`CREATE DATABASE "${dbName}"`);
+  databases.add(dbName);
+  const restoredUrl = new URL(config.databaseUrl);
+  restoredUrl.pathname = `/${dbName}`;
+  await run("pg_restore", ["--exit-on-error", "--no-owner", "--dbname", restoredUrl.href, path.join(backupDir, manifest.latest.dump)], { maxBuffer: 16 * 1024 * 1024 });
+
+  await run(process.execPath, ["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    import { readFile } from "node:fs/promises";
+    import path from "node:path";
+    import { feedbackScreenshot } from "@aihot/backend/admin/feedback";
+    import { closeDb, sql } from "@aihot/backend/db";
+    try {
+      const [row] = await sql\`SELECT content, screenshot_key FROM feedback WHERE id = \${Number(process.env.RESTORED_ID)}\`;
+      assert.equal(row.content, process.env.RESTORED_CONTENT);
+      assert.equal(row.screenshot_key, process.env.RESTORED_KEY);
+      const file = await feedbackScreenshot(Number(process.env.RESTORED_ID));
+      assert.ok(file);
+      assert.deepEqual(await readFile(file), Buffer.from(process.env.RESTORED_BYTES, "base64"));
+      assert.deepEqual(await readFile(path.join(process.env.AIHOT_DATA_DIR, "uploads/first-403.bin")), Buffer.from("first-403-bytes"));
+    } finally { await closeDb(); }
+  `], {
+    cwd: path.resolve(import.meta.dirname, ".."),
+    env: {
+      ...process.env,
+      DATABASE_URL: restoredUrl.href,
+      AIHOT_DATA_DIR: restoredData,
+      RESTORED_ID: String(id),
+      RESTORED_CONTENT: content,
+      RESTORED_KEY: fbRow!.screenshot_key,
+      RESTORED_BYTES: PNG.toString("base64"),
+    },
+  });
+
+  const day2Summary = await runBackup(day2);
+  assert.equal(day2Summary.uploaded, true);
+  const manifest2 = await readLocalBackupManifest(backupDir);
+  assert.ok(manifest2);
+  assert.equal(manifest2.latest.uploaded, true);
+  assert.equal(manifest2.lastUploaded?.id, manifest2.latest.id);
+  assert.deepEqual((await readdir(backupDir)).sort(), [manifest2.latest.dump, manifest2.latest.files!, `${stem}-latest.json`].sort());
+});
+
+test("overlapping backup runs serialize per database and cancellation preserves complete local pairs", async () => {
+  const backupDir = path.join(config.dataDir, "backups");
+  await save("uploads/overlap.bin", Buffer.from("overlap-bytes"));
+
+  const tA = new Date("2026-11-12T04:00:00Z");
+  const tB = new Date("2026-11-13T04:00:00Z");
+
+  let releaseLastUploadA!: () => void;
+  const lastUploadAGate = new Promise<void>((resolve) => {
+    releaseLastUploadA = resolve;
+  });
+  let enteredLastUploadA!: () => void;
+  const lastUploadAEntered = new Promise<void>((resolve) => {
+    enteredLastUploadA = resolve;
+  });
+  let bUploadAttempted = false;
+
+  const prevFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    assert.equal(url.origin, "https://backup.invalid");
+    if (url.pathname.includes("20261113")) {
+      bUploadAttempted = true;
+      return new Response("AccessDenied", { status: 403 });
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of init!.body as unknown as AsyncIterable<Uint8Array>) chunks.push(Buffer.from(chunk));
+    objects.set(url.pathname.slice(1), Buffer.concat(chunks));
+    if (url.pathname.includes("20261112") && url.pathname.endsWith(".json")) {
+      enteredLastUploadA();
+      await lastUploadAGate;
+    }
+    return new Response(null, { status: 200 });
+  }) as typeof fetch;
+
+  try {
+    const promiseA = runBackup(tA);
+    await lastUploadAEntered;
+
+    const promiseB = runBackup(tB);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(bUploadAttempted, false, "overlapping run B must wait for run A to release the lock");
+
+    releaseLastUploadA();
+    const [resA, resB] = await Promise.allSettled([promiseA, promiseB]);
+    assert.equal(resA.status, "fulfilled");
+    assert.equal(resA.value.uploaded, true);
+    assert.equal(resB.status, "rejected");
+    assert.match(String(resB.reason), /HTTP 403/);
+    assert.equal(bUploadAttempted, true);
+
+    const manifest = await readLocalBackupManifest(backupDir);
+    assert.ok(manifest);
+    assert.equal(manifest.lastUploaded?.id, path.basename(summaryKey(resA.value, ".dump"), ".dump").slice(`${stem}-`.length));
+    assert.equal(manifest.latest.uploaded, false);
+    assert.match(manifest.latest.uploadError ?? "", /HTTP 403/);
+    assert.ok(manifest.latest.files);
+    const entries = await readdir(backupDir);
+    assert.ok(entries.includes(manifest.lastUploaded!.dump));
+    assert.ok(entries.includes(manifest.lastUploaded!.files!));
+    assert.ok(entries.includes(manifest.latest.dump));
+    assert.ok(entries.includes(manifest.latest.files));
+
+    // Also verify AbortSignal cancellation cleans up and does not block or corrupt the subsequent retry.
+    const tC = new Date("2026-11-14T04:00:00Z");
+    const tD = new Date("2026-11-15T04:00:00Z");
+    let cStartedUpload!: () => void;
+    const cUploadEntered = new Promise<void>((resolve) => {
+      cStartedUpload = resolve;
+    });
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.includes("20261114")) {
+        cStartedUpload();
+        await new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+        });
+      }
+      return new Response("AccessDenied", { status: 403 });
+    }) as typeof fetch;
+
+    const ac = new AbortController();
+    const promiseC = runBackup(tC, { signal: ac.signal });
+    await cUploadEntered;
+    ac.abort(new Error("job expired"));
+    await assert.rejects(promiseC, /job expired/);
+    await assert.rejects(runBackup(tD), /HTTP 403/);
+
+    const manifestAfterCancel = await readLocalBackupManifest(backupDir);
+    assert.ok(manifestAfterCancel);
+    assert.equal(manifestAfterCancel.latest.uploaded, false);
+    assert.ok(manifestAfterCancel.latest.files);
+    const entriesAfterCancel = await readdir(backupDir);
+    assert.ok(entriesAfterCancel.includes(manifestAfterCancel.latest.dump));
+    assert.ok(entriesAfterCancel.includes(manifestAfterCancel.latest.files));
+    assert.ok(entriesAfterCancel.includes(manifestAfterCancel.lastUploaded!.dump));
+    assert.ok(entriesAfterCancel.includes(manifestAfterCancel.lastUploaded!.files!));
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
+
+test("corrupt local manifest is quarantined without losing existing backups or blocking subsequent publishes", async () => {
+  const backupDir = path.join(config.dataDir, "backups");
+  await save("uploads/corrupt-manifest.bin", Buffer.from("v1"));
+
+  const day1 = new Date("2026-11-16T04:00:00Z");
+  const day2 = new Date("2026-11-17T04:00:00Z");
+  const day3 = new Date("2026-11-18T04:00:00Z");
+
+  const s1 = await runBackup(day1);
+  assert.equal(s1.uploaded, true);
+  const m1 = await readLocalBackupManifest(backupDir);
+  assert.ok(m1);
+
+  const manifestPath = path.join(backupDir, `${stem}-latest.json`);
+  const truncated = '{"latest":{"id":';
+  await writeFile(manifestPath, truncated, "utf8");
+  assert.equal(await readLocalBackupManifest(backupDir), null);
+
+  await save("uploads/corrupt-manifest.bin", Buffer.from("v2"));
+  const s2 = await runBackup(day2);
+  assert.equal(s2.uploaded, true);
+  assert.ok(s2.manifest);
+
+  const m2 = await readLocalBackupManifest(backupDir);
+  assert.ok(m2);
+  assert.equal(m2.latest.uploaded, true);
+  assert.equal(m2.lastUploaded?.id, m2.latest.id);
+
+  const entries2 = await readdir(backupDir);
+  const quarantineFiles = entries2.filter((name) => name.startsWith(`${stem}-latest.corrupt-`) && name.endsWith(".json"));
+  assert.equal(quarantineFiles.length, 1);
+  assert.equal(await readFile(path.join(backupDir, quarantineFiles[0]!), "utf8"), truncated);
+  assert.ok(entries2.includes(m1.latest.dump), "prior dump must stay preserved across corrupt manifest recovery");
+  assert.ok(entries2.includes(m1.latest.files!), "prior archive must stay preserved across corrupt manifest recovery");
+  assert.ok(entries2.includes(m2.latest.dump));
+  assert.ok(entries2.includes(m2.latest.files!));
+
+  await save("uploads/corrupt-manifest.bin", Buffer.from("v3"));
+  const s3 = await runBackup(day3);
+  assert.equal(s3.uploaded, true);
+  const m3 = await readLocalBackupManifest(backupDir);
+  assert.ok(m3);
+  assert.deepEqual(
+    (await readdir(backupDir)).sort(),
+    [m3.latest.dump, m3.latest.files!, `${stem}-latest.json`, quarantineFiles[0]!].sort(),
+  );
 });

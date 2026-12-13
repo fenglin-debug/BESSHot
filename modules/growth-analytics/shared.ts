@@ -18,7 +18,6 @@ export const CONTENT_GROUPS = [
   "topic",
   "tracker",
   "about",
-  "agent",
   "all",
   "hot",
   "other",
@@ -28,7 +27,7 @@ export type ContentGroup = (typeof CONTENT_GROUPS)[number];
 export const VISIT_ACTIONS = ["first_visit", "returning_28d"] as const;
 export type VisitAction = (typeof VISIT_ACTIONS)[number];
 
-export const MACHINE_ACTIONS = ["rss", "mcp", "agent_md", "v1_api"] as const;
+export const MACHINE_ACTIONS = ["rss", "markdown", "v1_api"] as const;
 export type MachineAction = (typeof MACHINE_ACTIONS)[number];
 
 /** Whitelisted action target format for explicit user funnel interactions. */
@@ -91,8 +90,7 @@ export interface GrowthDailyPoint {
   outbound: number;
   machineTotal: number;
   rss: number;
-  mcp: number;
-  agentMd: number;
+    markdown: number;
   v1Api: number;
 }
 
@@ -125,8 +123,7 @@ export interface GrowthSummary {
   machine: {
     total: number;
     rss: number;
-    mcp: number;
-    agentMd: number;
+        markdown: number;
     v1Api: number;
     bySurface: Array<{ action: string; contentGroup: ContentGroup; count: number }>;
   };
@@ -163,17 +160,15 @@ export function classifyContentGroup(pathname: string): ContentGroup {
   if (normalized === "/topics" || normalized.startsWith("/topics/")) return "topic";
   if (normalized === "/tracker" || normalized.startsWith("/tracker/")) return "tracker";
   if (normalized === "/about") return "about";
-  if (normalized === "/agent") return "agent";
   if (normalized === "/all" || normalized.startsWith("/all/")) return "all";
   if (normalized === "/hot") return "hot";
   return "other";
 }
 
-/** Classifies RSS / API / Agent Markdown paths into the same clean content group vocabulary. */
+/** Classifies RSS / API / article Markdown paths into the same clean content group vocabulary. */
 export function classifyMachineContentGroup(action: MachineAction, pathname: string): ContentGroup {
   const clean = pathname.split(/[?#]/)[0] || "/";
   const stripped = clean.startsWith("/en/") ? clean.slice(3) : clean;
-  if (action === "mcp") return "agent";
   if (action === "rss") {
     if (stripped === "/feed.xml" || stripped === "/feed/full.xml") return "home";
     if (stripped === "/feed/all.xml") return "all";
@@ -183,20 +178,7 @@ export function classifyMachineContentGroup(action: MachineAction, pathname: str
     if (stripped.startsWith("/feed/category/") || stripped.startsWith("/feed/full/category/")) return "topic";
     return "other";
   }
-  if (action === "agent_md") {
-    if (stripped === "/llms.txt" || stripped === "/api/v1/agent") return "agent";
-    if (/^\/items\/[^/]+\/markdown$/.test(stripped)) return "item";
-    const sub = stripped.slice("/api/v1/agent/".length);
-    if (sub === "daily" || sub.startsWith("daily/")) return "daily";
-    if (sub === "weekly" || sub.startsWith("weekly/")) return "weekly";
-    if (sub === "monthly" || sub.startsWith("monthly/")) return "monthly";
-    if (sub === "hot") return "hot";
-    if (sub.startsWith("stories/")) return "story";
-    if (sub === "latest" || sub === "search") return "all";
-    if (sub === "projects" || sub.startsWith("projects/")) return "tracker";
-    return "agent";
-  }
-  if (stripped === "/openapi-v1.json") return "agent";
+  if (action === "markdown") return "item";
   if (stripped.startsWith("/api/v1/daily")) return "daily";
   if (stripped.startsWith("/api/v1/weekly")) return "weekly";
   if (stripped.startsWith("/api/v1/monthly")) return "monthly";
@@ -375,8 +357,7 @@ export function summarizeGrowthRows(
   const actionMap = new Map<string, number>();
 
   let rss = 0;
-  let mcp = 0;
-  let agentMd = 0;
+  let markdown = 0;
   let v1Api = 0;
   let machineTotal = 0;
   const machineSurfaceMap = new Map<string, { action: string; contentGroup: ContentGroup; count: number }>();
@@ -398,8 +379,7 @@ export function summarizeGrowthRows(
       outbound: 0,
       machineTotal: 0,
       rss: 0,
-      mcp: 0,
-      agentMd: 0,
+      markdown: 0,
       v1Api: 0,
     });
   }
@@ -487,17 +467,15 @@ export function summarizeGrowthRows(
     }
 
     if (row.category === "machine") {
+      if (!(MACHINE_ACTIONS as readonly string[]).includes(row.action)) continue;
       machineTotal += count;
       if (dayEntry) dayEntry.machineTotal += count;
       if (row.action === "rss") {
         rss += count;
         if (dayEntry) dayEntry.rss += count;
-      } else if (row.action === "mcp") {
-        mcp += count;
-        if (dayEntry) dayEntry.mcp += count;
-      } else if (row.action === "agent_md") {
-        agentMd += count;
-        if (dayEntry) dayEntry.agentMd += count;
+      } else if (row.action === "markdown") {
+        markdown += count;
+        if (dayEntry) dayEntry.markdown += count;
       } else if (row.action === "v1_api") {
         v1Api += count;
         if (dayEntry) dayEntry.v1Api += count;
@@ -548,8 +526,7 @@ export function summarizeGrowthRows(
     machine: {
       total: machineTotal,
       rss,
-      mcp,
-      agentMd,
+      markdown,
       v1Api,
       bySurface,
     },

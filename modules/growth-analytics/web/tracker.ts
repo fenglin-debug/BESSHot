@@ -1,6 +1,7 @@
 // Client-side anonymous growth attribution and behavior beacon helpers.
 // Strictly uses @aihot/web/lib/browser-storage and sends zero user IDs or PII.
 import { beijingDate } from "@aihot/contracts/time";
+import { pageviewPath } from "@aihot/contracts/pageviews";
 import { readJson, writeRaw } from "@aihot/web/lib/browser-storage";
 import {
   CHANNEL_PATTERN,
@@ -19,13 +20,6 @@ const DEDUPE_WINDOW_MS = 1500;
 
 let lastVisitKey = "";
 let lastVisitAt = 0;
-
-function isPrivateRoute(pathname: string): boolean {
-  return pathname === "/admin"
-    || pathname.startsWith("/admin/")
-    || pathname === "/preview"
-    || pathname.startsWith("/preview/");
-}
 
 function readStoredAttribution(): StoredSessionAttribution | null {
   const raw = readJson(SESSION_CHANNEL_STORAGE_KEY, "session");
@@ -60,12 +54,13 @@ function sendBeaconEvent(payload: GrowthEventPayload): void {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
     keepalive: true,
+    referrerPolicy: "same-origin",
   }).catch(() => {});
 }
 
 /** Tracks an anonymous human page visit on SPA navigation with 28-day returning flag. */
 export function trackPageVisit(pathname: string, search: string): void {
-  if (typeof window === "undefined" || isPrivateRoute(pathname)) return;
+  if (typeof window === "undefined" || navigator.webdriver || !pageviewPath(pathname)) return;
   const dedupeKey = `${pathname}${search}`;
   const now = Date.now();
   if (dedupeKey === lastVisitKey && now - lastVisitAt < DEDUPE_WINDOW_MS) return;
@@ -90,7 +85,7 @@ export function trackPageVisit(pathname: string, search: string): void {
 export function trackClickAction(target: string): void {
   if (typeof window === "undefined") return;
   const { pathname, search } = window.location;
-  if (isPrivateRoute(pathname)) return;
+  if (navigator.webdriver || !pageviewPath(pathname)) return;
   const action = normalizeActionTarget(target);
   if (!action) return;
 

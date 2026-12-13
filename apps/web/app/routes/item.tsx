@@ -6,7 +6,7 @@ import { REPORT_NAMES, reportDateLabel } from "@aihot/contracts/reports";
 import type { FeedItemSummary, SiteItemDetail, StoryFollowupsResponse } from "@aihot/contracts/site";
 import { categoryLabel, displayTagIn, topicName } from "@aihot/contracts/taxonomy";
 import { monthDayEn } from "@aihot/contracts/time";
-import { EDITION_WHEN, ITEM_COPY, SITE, withSubject } from "@aihot/site";
+import { ITEM_COPY, SITE, withSubject } from "@aihot/site";
 import { ENGLISH } from "@aihot/contracts/english";
 import { linkMentions } from "@aihot/contracts/mentions";
 import { loadItemPage } from "../features/item/page.server";
@@ -18,14 +18,13 @@ import { markRead } from "../lib/local-state";
 import { copyText } from "../lib/clipboard";
 import { reportClick } from "../lib/clicks";
 import { SameEventBadge, SelectedBadge } from "../components/ui/Badge";
-import { buttonClass } from "../components/ui/Controls";
 import { ScoreLabel, shownScore } from "../components/ui/Score";
 import { PillTabs } from "../components/ui/Tabs";
 import { ArticleLayout, RailSection, useContainedScroll } from "../components/ui/Page";
 import { MenuItem } from "../components/ui/Menu";
 import { StarButton } from "../features/feed/parts";
 import { GroupButton, GroupSources } from "../features/feed/ReadingGroup";
-import { hasContactEntry, InlineContactQr } from "../features/contact/ContactSheet";
+import { SubscriptionBar } from "../features/contact/ContactSheet";
 import { StoryFollowups } from "../features/item/StoryFollowups";
 import { MediaGallery } from "../features/item/MediaGallery";
 import { QuotedPost } from "../features/item/QuotedPost";
@@ -217,10 +216,13 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
       if (ok) reportClick("share:item-copy");
     });
   };
+  const [copied, setCopied] = useState(false);
   const copyLink = async () => {
     try {
       await copyText(`${item.title}\n${siteUrl()}${localizePath(`/items/${item.id}`, locale)}`);
       reportClick("share:item-copy");
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2200);
       setToast(t("链接已复制", "Link copied"));
     } catch {
       setToast(t("复制失败", "Couldn't copy"), true);
@@ -256,7 +258,7 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
   const daily = item.daily && { to: `/daily/${item.daily.key}`, name: dailyName(item.daily, locale) };
   const tags = tagChips(item, locale);
   const tagLinks = tags.slice(0, 8).map(({ tag, label, to }) => (
-    <Link key={tag} to={to} rel={to.startsWith("/all?") ? "nofollow" : undefined} className="chip">
+    <Link key={tag} to={to} rel={to.startsWith("/all?") ? "nofollow" : undefined} className="inline-flex h-6 items-center rounded-full border border-line-soft bg-well px-2.5 text-xs text-ink-3 hover:text-accent">
       #{label}
     </Link>
   ));
@@ -290,10 +292,10 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
       trigger={
         <>
           <IconShare size={14} />
-          <span>{t("分享", "Share")}</span>
+          <span>{copied ? t("已复制", "Copied") : t("分享", "Share")}</span>
         </>
       }
-      triggerClassName="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-line-strong bg-surface px-2.5 text-ui-caption-lg font-medium text-ink-2 transition-colors hover:border-accent/50 hover:bg-accent-softer hover:text-accent touch:h-11"
+      triggerClassName="inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[rgba(255,255,255,0.22)] bg-[rgba(255,255,255,0.06)] px-3 text-[13px] font-medium text-ink-2 hover:border-accent"
       openClassName="border-accent/50 bg-accent-soft text-accent"
     >
       {(close) => (
@@ -325,16 +327,16 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
       target="_blank"
       rel="noopener noreferrer"
       onClick={() => reportClick("outbound:item-original")}
-      className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-line-strong bg-surface px-3 text-ui-caption-lg font-medium text-ink-2 transition-colors hover:border-ink-4 hover:text-ink ${className}`}
+      className={`inline-flex h-[34px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-accent bg-accent px-3 text-[13px] font-medium text-bg transition-opacity hover:opacity-85 ${className}`}
     >
-      {originalLabel} <IconExternal size={13} />
+      <IconExternal size={13} /> {originalLabel}
     </a>
   );
   // Desktop actions head the right rail, one row as tall as 返回 at the head of the left one.
   const actions = (
-    <div className="flex items-center gap-1">
-      {originalLink("flex-1 touch:h-11")}
-      <StarButton item={item} className="size-8 touch:size-11" />
+    <div className="flex flex-nowrap items-center justify-end gap-2">
+      {originalLink("")}
+      <StarButton item={item} pill className="" />
       {shareMenu}
     </div>
   );
@@ -371,7 +373,7 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
           <p className="text-ui-label-lg leading-[1.8] text-ink-2">{item.reason}</p>
         </RailSection>
       ) : (
-        verdict && <RailSection title={shownScore(item.score) !== null ? t("AI 评分", "AI score") : undefined}>{verdict}</RailSection>
+        verdict && <RailSection title={shownScore(item.score) !== null ? t("评分", "Score") : undefined}>{verdict}</RailSection>
       )}
       {daily && (
         <RailSection title={t("收录于", "Featured in")}>
@@ -435,14 +437,14 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
             Below side the right rail is hidden too, and its actions and the outline join 返回. */}
         <div className="sticky top-0 z-20 -mx-2 hidden items-center justify-between gap-3 bg-bg/95 px-2 py-1.5 backdrop-blur lg:flex 2xl:hidden">
           {backButton}
-          <div className="flex items-center gap-1 side:hidden">
+          <div className="flex flex-nowrap items-center gap-2 side:hidden">
             {showOutline && (
               <button type="button" onClick={() => setOutlineOpen(true)} className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-ui-caption-lg font-medium text-ink-3 transition-colors hover:bg-bg-sunk hover:text-ink touch:h-11">
                 <IconList size={15} />{t(" 目录", " Contents")}
               </button>
             )}
-            {originalLink("touch:h-11")}
-            <StarButton item={item} className="size-8 touch:size-11" />
+            {originalLink("")}
+            <StarButton item={item} pill className="" />
             {shareMenu}
           </div>
         </div>
@@ -567,35 +569,7 @@ function ItemView({ item, followups, arrived = false }: Loaded & { arrived?: boo
             </section>
           )}
 
-          <aside className="mt-8 well rounded-card p-3.5 sm:p-5">
-            <div className={locale === "zh" && hasContactEntry ? undefined : "sm:flex sm:items-center sm:justify-between sm:gap-5"}>
-              <div className="min-w-0">
-                <div className="text-ui-body-sm font-semibold text-ink sm:text-ui-body">
-                  {t(<>{EDITION_WHEN.daily} 同步全球{SITE.subject}精选与日报</>, <>Daily global {SITE.subject} briefing</>)}
-                </div>
-                <p className="mt-1 text-ui-caption-lg leading-[1.65] text-ink-3 sm:text-ui-label">
-                  {t(
-                    <>
-                      追踪海外政策、招标与项目动态，免费免注册；也可以先读
-                      <Link viewTransition to="/daily" className="text-accent hover:underline">
-                        今日日报
-                      </Link>
-                      。
-                    </>,
-                    <>Follow overseas {SITE.subject} policy, tenders and projects — free, no sign-up required.</>,
-                  )}
-                </p>
-              </div>
-              {!(locale === "zh" && hasContactEntry) && (
-                <div className="mt-3 shrink-0 sm:mt-0">
-                  <Link viewTransition to="/daily" className={buttonClass("primary", "sm")}>
-                    {t("查看今日日报", "Read today's daily")}
-                  </Link>
-                </div>
-              )}
-            </div>
-            {locale === "zh" && hasContactEntry && <InlineContactQr />}
-          </aside>
+          <SubscriptionBar showDaily />
         </article>
       </ArticleLayout>
 

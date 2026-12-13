@@ -37,7 +37,6 @@ export const READER_PAGES: readonly ReaderPage[] = [
   { path: "feedback", file: "routes/feedback.tsx" },
   { path: "more", file: "routes/more.tsx" },
   { path: "starred", file: "routes/starred.tsx" },
-  { path: "agent", file: "routes/agent.tsx" },
 ];
 
 let english: readonly string[] | null = null;

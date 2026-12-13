@@ -99,10 +99,13 @@ test('the 09:00 follow-ups go to the agent alone while it takes them, and to the
  const now=Date.parse('2026-10-19T01:00:00Z');found=[quiet];
  assert.equal((await sendDigest(now)).toldOwner,false);
  assert.deepEqual(hits.map(h=>h.body.type),['alert.digest']);
- status=401;
+ status=401;tellStatus=200;
  assert.equal((await sendDigest(now+86400_000)).toldOwner,true,'the list did not get through to the agent: the owner gets it');
  status=200;delete process.env.WEBHOOK_HUB_KEY;
- assert.equal((await sendDigest(now+2*86400_000)).toldOwner,true,'no agent: as before');
+ process.env.FEISHU_ALERT_WEBHOOK_URL=`http://127.0.0.1:${(server.address() as any).port}/webhook`;
+ try {
+  assert.equal((await sendDigest(now+2*86400_000)).toldOwner,true,'no agent: the local webhook confirms delivery');
+ } finally {delete process.env.FEISHU_ALERT_WEBHOOK_URL;}
 });
 
 test('an agent-only review stays off the owner alerts and every digest',async()=>{
@@ -178,7 +181,9 @@ test('the summary that a problem keeps coming back goes out at most once a day, 
 
 test('without the agent, the owner hears every incident as before',async()=>{
  delete process.env.WEBHOOK_HUB_URL;found=[stuck];
- assert.deepEqual((await checkAlerts()).sent,['content.process']);
+ process.env.FEISHU_ALERT_WEBHOOK_URL=`http://127.0.0.1:${(server.address() as any).port}/webhook`;
+ try { assert.deepEqual((await checkAlerts()).sent,['content.process']); }
+ finally { delete process.env.FEISHU_ALERT_WEBHOOK_URL; }
 });
 
 // 10-25 a quiet Saturday morning: the agent found collection healthy at 07:34, and the owner still got 🔴 at 08:30.

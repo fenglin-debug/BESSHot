@@ -3,10 +3,19 @@
 import { SITE } from "../site.ts";
 
 export function Wordmark({ size = 24, className = "", title = SITE.name }: { size?: number; className?: string; title?: string }) {
+  // Browsers that auto-translate the Chinese page treat "BESSHot" as "Best Shot" (最佳照片).
+  // Keep the letters in CSS generated content so they are not a translatable text node.
   return (
-    <span translate="no" className={`notranslate inline-flex items-center font-black leading-none tracking-[-0.03em] ${className}`} style={{ fontSize: Math.round(size * 0.92) }} aria-label={title} role="img">
+    <span
+      translate="no"
+      lang="en"
+      className={`notranslate inline-flex items-center font-black leading-none tracking-[-0.03em] ${className}`}
+      style={{ fontSize: Math.round(size * 0.92) }}
+      aria-label={title}
+      role="img"
+    >
       <span aria-hidden="true" className="mr-[0.3em] inline-block size-[0.42em] rounded-full bg-accent" />
-      <span aria-hidden="true">{SITE.name}</span>
+      <span aria-hidden="true" data-name={title} className="after:content-[attr(data-name)]" />
     </span>
   );
 }

@@ -1,3 +1,5 @@
+import { isPublicationRegion, legacyRegion, REGIONS } from "@aihot/industry/countries";
+import { classifyGeography } from "@aihot/contracts/card-tags";
 // Reader state kept in this browser. Existing readers' keys and saved formats must stay readable as-is.
 import type { StarredItem } from "@aihot/contracts/sync";
 import { ARTICLE_ID_PATTERN } from "@aihot/contracts/taxonomy";
@@ -140,6 +142,9 @@ function normalizeStarred(v: StoredStar): StarredItem {
     publishedAt: isDisplayableDate(v.publishedAt) ? v.publishedAt : null,
     score: typeof v.score === "number" ? v.score : null,
     aiSelected: v.aiSelected === true,
+    ...(typeof v.country === "string" ? { country: v.country } : {}),
+    region: isPublicationRegion(v.region) && v.region !== REGIONS.GLOBAL ? v.region : classifyGeography({ title: v.title, summary: typeof v.summary === "string" ? v.summary : null, country: typeof v.country === "string" ? v.country : null }).region ?? legacyRegion(v.region),
+    ...(Array.isArray(v.tags) ? { tags: v.tags.filter((t): t is string => typeof t === "string").slice(0, 20) } : {}),
   };
 }
 

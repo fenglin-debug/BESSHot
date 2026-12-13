@@ -4,6 +4,7 @@
 // rule in SQL, and grouping takes the composite rule from here too. What a publication holds is
 // derived once, at publish time, by publish.ts and rules.ts.
 import { SELECTION } from "@aihot/industry/selection";
+import type { Fragment } from "postgres";
 import { sql } from "../db.ts";
 import { independentSelectedSources } from './rules.ts';
 
@@ -16,17 +17,17 @@ export function foldableSelectionCondition() {
  * Only confirmed news enters p.selected (publish.ts). The release timestamp also supports
  * historical imports and ensures every outlet uses the same actual publication time.
  */
-export function releasedCondition(now: Date) {
+export function releasedCondition(now: Date | Fragment) {
   return sql`(NOT p.selected OR p.visible_after <= ${now})`;
 }
 
 /** Listed on public surfaces at `now`: public, pool eligible, and released by then. */
-export function listedCondition(now: Date) {
+export function listedCondition(now: Date | Fragment) {
   return sql`p.visibility = 'public' AND p.eligible AND ${releasedCondition(now)}`;
 }
 
 /**
- * Browsing 全部动态 on every exit (web list, v1 / MCP / Agent, the all RSS): listed and scoring at least
+ * Browsing 全部动态 on every exit (web list, v1, the all RSS): listed and scoring at least
  * the industry's browse floor; searches reach every listed item. An unscored item (the model declined to score it) stays, as it does in the pool.
  */
 export function browsedCondition(now: Date) {

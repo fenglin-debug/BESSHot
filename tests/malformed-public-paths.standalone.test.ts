@@ -1,5 +1,5 @@
 // Observed nonexistent share-card names and decoded controls must not become server errors. A page link pasted into
-// prose that swallowed the text after it ("…/agent。") goes to the page it meant.
+// prose that swallowed the text after it ("…/about。") goes to the page it meant.
 // Failure modes: such a reader lands on a 404; the Location carries an unescaped character and the server answers 500,
 // or an escape turns into a separator (%23); the cut leaves the site (//host) or climbs a dot segment; a real page,
 // its .data, a slug in another script or an alias with its own rule is redirected; an API path answers anything but
@@ -59,26 +59,26 @@ test('decoded controls in topic paths cut the path there without injecting respo
 test('a page link that ran into the text after it goes to the page it meant, spelled as the request spelled it', async () => {
   // Shapes readers opened, percent-encoded as browsers send them.
   for (const [path, page] of [
-    ['/agent%E3%80%82', '/agent'], // 。
-    ['/agent%EF%BC%89', '/agent'], // ）
-    ['/agent%E3%80%81', '/agent'], // 、
-    ['/agent%EF%BC%8C%E5%8A%A0%E5%85%A5%E6%94%B6%E8%97%8F', '/agent'], // ，加入收藏
-    ['/agent%E3%80%82%E2%80%8C', '/agent'], // 。 and a zero-width non-joiner
-    ['/agent%E2%80%8C', '/agent'],
-    ['/agent**', '/agent'],
-    ['/agent**%EF%BC%88Example', '/agent'],
-    ['/agent)', '/agent'],
-    ["/agent'", '/agent'],
-    ['/agent+', '/agent'],
-    ['/agent.', '/agent'],
-    ['/agent](https:/example.org/agent', '/agent'],
-    ['/agent%5D(https:/example.org/agent', '/agent'],
+    ['/about%E3%80%82', '/about'], // 。
+    ['/about%EF%BC%89', '/about'], // ）
+    ['/about%E3%80%81', '/about'], // 、
+    ['/about%EF%BC%8C%E5%8A%A0%E5%85%A5%E6%94%B6%E8%97%8F', '/about'], // ，加入收藏
+    ['/about%E3%80%82%E2%80%8C', '/about'], // 。 and a zero-width non-joiner
+    ['/about%E2%80%8C', '/about'],
+    ['/about**', '/about'],
+    ['/about**%EF%BC%88Example', '/about'],
+    ['/about)', '/about'],
+    ["/about'", '/about'],
+    ['/about+', '/about'],
+    ['/about.', '/about'],
+    ['/about](https:/example.org/about', '/about'],
+    ['/about%5D(https:/example.org/about', '/about'],
     ['/daily%EF%BC%9A', '/daily'],
     ['/items/e80fmjdp23n217sd6e7ky52om%EF%BC%8C', '/items/e80fmjdp23n217sd6e7ky52om'],
-    ['/topics/agent%E3%80%8B', '/topics/agent'],
+    ['/topics/about%E3%80%8B', '/topics/about'],
     // What is kept keeps its escapes: letters of another script, and separators that would otherwise split the URL.
     ['/topics/%E6%99%BA%E8%83%BD%E4%BD%93%E3%80%82', '/topics/%E6%99%BA%E8%83%BD%E4%BD%93'], // 智能体。
-    ['/agent%E7%A0%94%E7%A9%B6%E4%B8%8B%E3%80%82', '/agent%E7%A0%94%E7%A9%B6%E4%B8%8B'], // agent研究下。
+    ['/about%E7%A0%94%E7%A9%B6%E4%B8%8B%E3%80%82', '/about%E7%A0%94%E7%A9%B6%E4%B8%8B'], // agent研究下。
     ['/items/abc%23%3F%E3%80%82', '/items/abc%23%3F'],
     ['/%61gent%E3%80%82', '/%61gent'],
   ]) {
@@ -90,10 +90,10 @@ test('a page link that ran into the text after it goes to the page it meant, spe
 });
 
 test('real pages, their data, slugs in other scripts and aliases with their own rule are not cut', () => {
-  for (const path of ['/', '//', '/agent', '/all.data', '/daily/2026-11-09', '/weekly/2026-W45', '/items/e80fmjdp23n217sd6e7ky52om',
-    '/story/d01448e7-e6ef-4224-9e13-5f4b350dd6ed', '/topics/agent/page/2', '/topics/%E6%99%BA%E8%83%BD%E4%BD%93',
+  for (const path of ['/', '//', '/about', '/all.data', '/daily/2026-11-09', '/weekly/2026-W45', '/items/e80fmjdp23n217sd6e7ky52om',
+    '/story/d01448e7-e6ef-4224-9e13-5f4b350dd6ed', '/topics/about/page/2', '/topics/%E6%99%BA%E8%83%BD%E4%BD%93',
     // Text run on without punctuation is not guessed at: it may be a slug.
-    '/agent%E7%A0%94%E7%A9%B6%E4%B8%8B']) {
+    '/about%E7%A0%94%E7%A9%B6%E4%B8%8B']) {
     assert.equal(resolveRedirect(path, ''), null, path);
   }
   assert.equal(resolveRedirect('/all/', '')?.location, '/all');
@@ -109,7 +109,7 @@ test('the cut never leaves the site, climbs out of a path or writes what a heade
     const location = resolveRedirect(path, '')?.location ?? null;
     assert.ok(location === null || !/(^|\/)\.{1,2}(\/|$)/.test(location), `${path} -> ${location}`);
   }
-  assert.equal(resolveRedirect('/agent%E3%80', ''), null, 'a malformed escape is left to the page');
+  assert.equal(resolveRedirect('/about%E3%80', ''), null, 'a malformed escape is left to the page');
   assert.equal(resolveRedirect('/topics/智能体。', ''), null, 'an unescaped letter is left to the page');
 });
 

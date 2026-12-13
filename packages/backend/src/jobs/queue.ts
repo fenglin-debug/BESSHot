@@ -15,9 +15,11 @@ import { runOwner } from "./runs.ts";
 let boss: PgBoss | null = null;
 let starting: Promise<PgBoss> | null = null;
 
+type ProcessingJob = { articleId: string; revision?: number; retryAt?: string };
+
 export interface JobData {
-  "content.analyze": { articleId: string; attemptTag?: string };
-  "content.extract-body": { articleId: string };
+  "content.analyze": ProcessingJob & { attemptTag?: string };
+  "content.extract-body": ProcessingJob;
   "events.group": { articleId: string; signalOnly?: boolean; regroup?: boolean };
   "events.group-signal": { articleId: string; signalOnly?: boolean; regroup?: boolean };
   "events.digest": { storyId: number };
@@ -183,9 +185,9 @@ export async function retryReleasedReceiptJobs(): Promise<number> {
 }
 
 /** The worker's handler for one queue (jobs/*.ts), called with each job's data. */
-export async function work<Q extends QueueName>(boss: PgBoss, name: Q, options: WorkOptions, handler: (data: JobData[Q]) => Promise<unknown>): Promise<void> {
+export async function work<Q extends QueueName>(boss: PgBoss, name: Q, options: WorkOptions, handler: (data: JobData[Q]) => Promise<unknown>): Promise<string> {
   await ensureQueue(name);
-  await boss.work<JobData[Q]>(name, options, async ([job]) => (job ? handler(job.data) : undefined));
+  return boss.work<JobData[Q]>(name, options, async ([job]) => (job ? handler(job.data) : undefined));
 }
 
 /** The worker's handlers for the site's modules' queues. */
@@ -201,6 +203,16 @@ export async function workModuleQueues(boss: PgBoss): Promise<void> {
 
 // Scheduled task bookkeeping: every run leaves a row, so operators see the latest result.
 
+/** A batch that completed some work but failed other parts can retain its result in the run log. */
+export class RunFailure extends Error {
+  readonly detail: Record<string, unknown>;
+
+  constructor(message: string, detail: Record<string, unknown>) {
+    super(message);
+    this.detail = detail;
+  }
+}
+
 export async function recordRun<T>(job: string, fn: () => Promise<T>): Promise<T> {
   const [row] = await sql<{ id: number }[]>`INSERT INTO job_runs (job, detail) VALUES (${job}, ${sql.json({ owner: await runOwner() })}) RETURNING id`;
   try {
@@ -213,7 +225,9 @@ export async function recordRun<T>(job: string, fn: () => Promise<T>): Promise<T
     // keeps its alarms for real failures. Other errors stay failures.
     const skipped = failureKind(error) === "budget";
     const safe = jobErrorText(error);
-    await sql`UPDATE job_runs SET status = ${skipped ? "skipped" : "failed"}, finished_at = now(), error = ${safe} WHERE id = ${row!.id} AND status = 'running'`;
+    const detail = error instanceof RunFailure ? error.detail : {};
+    await sql`UPDATE job_runs SET status = ${skipped ? "skipped" : "failed"}, finished_at = now(), error = ${safe},
+      detail = detail || ${sql.json(detail as never)} WHERE id = ${row!.id} AND status = 'running'`;
     throw error;
   }
 }

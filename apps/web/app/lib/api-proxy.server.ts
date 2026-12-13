@@ -20,14 +20,25 @@ export function proxyToApi(req: IncomingMessage, res: ServerResponse, set: Outgo
   // A body without a length arrived chunked; it goes on chunked, since Node frames only some methods
   // that way by default (not DELETE, for one) and an unframed body would corrupt the pooled connection.
   if (req.headers["transfer-encoding"] && req.headers["content-length"] === undefined) headers["transfer-encoding"] = "chunked";
+  const fail = (error: Error) => {
+    if (res.destroyed) return;
+    logError(error, { msg: "api proxy request failed", method: req.method, path: req.url });
+    if (res.headersSent) {
+      res.destroy();
+    } else {
+      res.statusCode = 502;
+      res.end("api unavailable");
+    }
+  };
   const upstream = httpRequest({ hostname: API.hostname, port: API.port, path: req.url, method: req.method, headers }, (up) => {
+    up.on("error", fail);
     res.writeHead(up.statusCode ?? 502, endToEnd(up.headers));
     up.pipe(res);
   });
-  upstream.on("error", (error) => {
-    logError(error, { msg: "api proxy request failed", method: req.method, path: req.url });
-    res.statusCode = 502;
-    res.end("api unavailable");
+  upstream.on("error", fail);
+  req.on("error", () => upstream.destroy());
+  res.on("close", () => {
+    if (!res.writableFinished) upstream.destroy();
   });
   req.pipe(upstream);
 }

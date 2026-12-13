@@ -1,4 +1,4 @@
-// Zod schemas for project-tracker write APIs and MCP tool inputs (server-side only).
+// Zod schemas for project-tracker write APIs (server-side only).
 import { z } from "zod";
 import {
   CAPACITY_SCOPE_KINDS,
@@ -109,37 +109,3 @@ export const trackerProjectPatchSchema = z.strictObject({
 
 export type TrackerProjectCreatePayload = z.infer<typeof trackerProjectCreateSchema>;
 export type TrackerProjectPatchPayload = z.infer<typeof trackerProjectPatchSchema>;
-
-/** MCP tool input schema: every argument is optional/defaulted so `{}` succeeds even on an empty DB. */
-export const MCP_LIST_PROJECTS_INPUT = z.strictObject({
-  region: z
-    .enum(TRACKER_REGIONS)
-    .optional()
-    .describe("Optional region filter: europe, usa, australia, middle-east, latam, apac, global."),
-  stage: z
-    .enum(TRACKER_STAGES)
-    .optional()
-    .describe(
-      "Optional opportunity stage filter: policy_shortlist, tender_open, developer_awarded, grid_approved, rfq_open, supplier_selected, fid, under_construction, commissioned.",
-    ),
-  tech: z
-    .enum(TRACKER_TECH_CATEGORIES)
-    .optional()
-    .describe("Optional technology category filter: lithium, ldes_portfolio, flow, pumped_hydro, hybrid, other, undisclosed."),
-  q: z
-    .string()
-    .trim()
-    .min(1)
-    .max(120)
-    .optional()
-    .describe("Optional keyword search across project name, country, developer, procurer, technology, or notes."),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .max(50)
-    .default(20)
-    .describe("Maximum number of deduplicated projects to return, from 1 to 50."),
-});
-
-export type McpListProjectsArgs = z.infer<typeof MCP_LIST_PROJECTS_INPUT>;

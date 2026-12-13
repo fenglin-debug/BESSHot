@@ -1,7 +1,7 @@
 import Fastify, { LogController, type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage } from "node:http";
-import { OAUTH_PROBE_PATHS, resolveRedirect } from "@aihot/contracts/http-policy";
+import { resolveRedirect } from "@aihot/contracts/http-policy";
 import { ADMIN } from "@aihot/site";
 import { sql } from "@aihot/backend/db";
 import { logError } from "@aihot/backend/lib/log-error";
@@ -12,11 +12,9 @@ import { registerAdminAuth } from "./routes/admin-auth.ts";
 import { registerAdmin } from "./routes/admin.ts";
 import { registerIngest } from "./routes/ingest.ts";
 import { registerV1, registerV1Fallbacks } from "./routes/v1.ts";
-import { registerAgent } from "./routes/agent.ts";
 import { registerMedia } from "./routes/media.ts";
 import { registerFeeds } from "./routes/feeds.ts";
 import { registerStatic } from "./routes/static.ts";
-import { registerMcp } from "./routes/mcp.ts";
 import { sendProblem } from "./http/respond.ts";
 
 /** Quiet ordinary access logs, while keeping errors that happen after the route has returned. */
@@ -61,7 +59,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     const path = (req.raw.url ?? "").split("?")[0] ?? "/";
     // The reverse proxy logs every request; the process only notes the slow and the failed.
     const ms = Math.round(reply.elapsedTime);
-    if (!logs.failures.has(req.raw) && (reply.statusCode >= 500 || (ms >= 1000 && path !== "/api/mcp" && !path.startsWith("/api/img-proxy")))) {
+    if (!logs.failures.has(req.raw) && (reply.statusCode >= 500 || (ms >= 1000 && !path.startsWith("/api/img-proxy")))) {
       req.log.warn({ method: req.method, path, status: reply.statusCode, ms }, "request");
     }
     for (const m of serverModules()) {
@@ -79,9 +77,6 @@ export async function buildApp(): Promise<FastifyInstance> {
     const qi = raw.indexOf("?");
     const pathname = qi >= 0 ? raw.slice(0, qi) : raw;
     const search = qi >= 0 ? raw.slice(qi) : "";
-    if (OAUTH_PROBE_PATHS.includes(pathname)) {
-      return reply.code(404).header("Cache-Control", "public, max-age=3600").type("application/json").send('{"error":"not_found"}');
-    }
     const decision = resolveRedirect(pathname, search);
     if (decision) {
       for (const [k, v] of Object.entries(decision.headers)) reply.header(k, v);
@@ -103,11 +98,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   if (ADMIN) registerAdmin(app);
   registerIngest(app);
   registerV1(app);
-  registerAgent(app);
   registerMedia(app);
   registerFeeds(app);
   registerStatic(app);
-  registerMcp(app);
   for (const m of serverModules()) m.http?.(app);
   registerV1Fallbacks(app);
 

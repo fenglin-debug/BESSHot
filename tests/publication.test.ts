@@ -8,8 +8,6 @@ import { randomUUID } from "node:crypto";
 import * as cheerio from "cheerio";
 import { marked } from "marked";
 import { after, before, test } from "node:test";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { MCP_TOOL_NAMES } from "@aihot/contracts/mcp";
 import { config } from "@aihot/backend/config";
 import { closeDb, sql } from "@aihot/backend/db";
 import { overrideFields, setVisibility } from "@aihot/backend/admin/content";
@@ -240,7 +238,7 @@ test("a withdrawn item leaves every report exit", async () => {
   assert.ok((await get(`/api/v1/dailies/${REPORT_KEY}`)).body.includes(`QUOTED-${T}`), "the report quotes the item before");
 
   await setVisibility(id, { visibility: "withdrawn", reason: "test", version: 0 }, "test");
-  const reports = [`/api/v1/dailies/${REPORT_KEY}`, `/api/site/reports/daily/${REPORT_KEY}`, `/api/v1/agent/daily/${REPORT_KEY}`, "/api/v1/agent/daily"];
+  const reports = [`/api/v1/dailies/${REPORT_KEY}`, `/api/site/reports/daily/${REPORT_KEY}`];
   for (const url of reports) {
     const res = await get(url);
     assert.equal(res.status, 200, url);
@@ -273,7 +271,7 @@ test("story changes refresh share images and a withdrawal takes down only the st
   assert.notEqual(corrected.headers.etag, image.headers.etag, "the earlier image validator cannot retain a corrected title");
   assert.notDeepEqual(corrected.rawPayload, image.rawPayload);
   for (const [index, story] of stories.entries()) {
-    for (const prefix of ["/api/site/stories/", "/api/v1/stories/", "/api/v1/agent/stories/"]) {
+    for (const prefix of ["/api/site/stories/", "/api/v1/stories/"]) {
       const response = await get(`${prefix}${story}`);
       assert.equal(response.status, index === 0 ? 200 : 404, "mention-only links do not make a factual public event");
       if (index === 0) assert.ok(response.body.includes(id));
@@ -285,7 +283,6 @@ test("story changes refresh share images and a withdrawal takes down only the st
   for (const story of stories) {
     assert.equal((await get(`/api/site/stories/${story}`)).status, 404);
     assert.equal((await get(`/api/v1/stories/${story}`)).status, 404);
-    assert.equal((await get(`/api/v1/agent/stories/${story}?limit=3`)).status, 404);
   }
   assert.equal((await get(`/api/site/stories/${unrelated}`)).status, 200);
 });
@@ -309,7 +306,7 @@ test("a withdrawn item leaves the hot board and the hot APIs at once, not at the
   const rep = (await latestHotRanking())!.entries.find((e) => e.storyId === story!.id)?.representativeItemId;
   assert.ok(rep, "the story is on the board with a representative item");
   // The machine exits name the item; the hot board names the event it stands for.
-  const exits = ["/api/v1/hot-topics", "/api/v1/agent/hot?limit=3"];
+  const exits = ["/api/v1/hot-topics"];
   for (const url of exits) assert.ok((await get(url)).body.includes(rep!), `${url} shows the item before`);
   assert.ok((await get("/api/site/hot")).body.includes(publicId), "/api/site/hot shows the event before");
 
@@ -441,13 +438,7 @@ test("a merged event's old public id answers 308 to the surviving event", async 
   const og = await app.inject({ method: "GET", url: `/og/stories/${merged}.png` });
   assert.equal(og.statusCode, 308, "a merged story OG image redirects to the surviving story");
   assert.equal(og.headers.location, `/og/stories/${current}.png`);
-  const answer = await get(`/api/v1/agent/stories/${current}`);
-  assert.equal(answer.status, 200);
-  for (const oldId of [merged, old]) {
-    const followed = await get(`/api/v1/agent/stories/${oldId}`);
-    assert.equal(followed.status, 200);
-    assert.equal(followed.body, answer.body, "the Agent address reads the surviving story directly");
-  }
+
 });
 
 test('event neighbors disappear when their last readable evidence is withdrawn', async () => {
@@ -459,7 +450,7 @@ test('event neighbors disappear when their last readable evidence is withdrawn',
   const neighbor = await storyFor(neighborId);
   await sql`INSERT INTO story_links (story_id, other_id, relation)
     SELECT s.id, n.id, 'related' FROM stories s, stories n WHERE s.public_id = ${current} AND n.public_id = ${neighbor}`;
-  const exits = [`/api/site/stories/${current}`, `/api/v1/stories/${current}`, `/api/v1/agent/stories/${current}`];
+  const exits = [`/api/site/stories/${current}`, `/api/v1/stories/${current}`];
   for (const url of exits) assert.ok((await get(url)).body.includes(neighbor), 'public neighbor is linked');
   await sql`UPDATE publications SET visibility = 'withdrawn' WHERE article_id = ${neighborId}`;
   assert.equal((await get(`/api/v1/stories/${neighbor}`)).status, 404);
@@ -643,17 +634,6 @@ test("browsing 全部动态 on every exit leaves out items below the floor, whic
   assert.equal(pool.total, shown.length, "web page count");
   const v1 = JSON.parse((await get("/api/v1/items?mode=all&limit=50")).body);
   assert.deepEqual(ours(v1.items.map((i: { id: string }) => i.id)), shown, "公开接口请通过 v1Items 使用 browsedCondition");
-  const address = await app.listen({ host: "127.0.0.1", port: 0 });
-  const client = new Client({ name: "publication-test", version: "1.0.0" });
-  try {
-    await client.connect(new StreamableHTTPClientTransport(new URL("/api/mcp", address)));
-    const result = await client.callTool({ name: MCP_TOOL_NAMES.latest, arguments: { mode: "all", limit: 30 } });
-    assert.equal(result.isError, undefined);
-    assert.deepEqual(ours((result.structuredContent as { items: { id: string }[] }).items.map(i => i.id)), shown, "MCP 最新动态请读取 v1Items");
-  } finally { await client.close(); }
-  const agent = await get("/api/v1/agent/latest?mode=all&limit=30");
-  assert.equal(agent.status, 200);
-  assert.ok(shown.every(item => agent.body.includes(item)) && !agent.body.includes(id("low")), "Agent 最新动态请读取 v1Items");
   const rss = (await get("/feed/all.xml")).body;
   assert.ok(rss.includes(id("edge")) && rss.includes(id("unscored")) && !rss.includes(id("low")), "全部动态 RSS 请使用 browsedCondition");
 

@@ -5,13 +5,12 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { sql, closeDb } from "@aihot/backend/db";
 import { topicPageCounts } from "@aihot/backend/publication/topics";
-import { loadLlmsAvailability } from "@aihot/backend/publication/llms";
 import { buildApp } from "../apps/api/src/app.ts";
 
 const app = await buildApp();
 after(async () => { await app.close(); await closeDb(); });
 
-test("llms and sitemap build from current topic scope rather than a cached directory", async () => {
+test("sitemap build from current topic scope rather than a cached directory", async () => {
   const source = `discovery-topics-${tag()}`;
   await sql`INSERT INTO sources (id,name,kind,tier,participation_mode) VALUES (${source},'Discovery topics','rss','T1','editorial')`;
   for (let i = 0; i < 20; i++) {
@@ -23,7 +22,6 @@ test("llms and sitemap build from current topic scope rather than a cached direc
   }
   assert.equal((await topicPageCounts()).find((topic) => topic.slug === "minimax")!.indexable, true);
   await sql`UPDATE publications SET visibility = 'withdrawn' WHERE source_id = ${source}`;
-  assert.ok(!(await loadLlmsAvailability()).topics.some((topic) => topic.slug === "minimax"));
   const sitemap = await app.inject("/sitemaps/topics.xml");
   assert.equal(sitemap.statusCode, 200);
   assert.ok(!sitemap.body.includes("/topics/minimax</loc>"));

@@ -1,3 +1,4 @@
+import { REGIONS, REGION_FILTER_KEYS, COUNTRIES } from "./countries.ts";
 // 这个行业的分类体系：类别、标签词表、公司（主体）名录，以及防止张冠李戴的身份词典。
 // 模型按这里的词表打标签，主题页（topics.json）按标签归类，筛选栏按类别分组。
 // 换行业时：类别的 key 会出现在网址里（/all?category=…），上线后就不要再改；标签和名录可以随时增减。
@@ -46,13 +47,47 @@ export const CATEGORY_TAGS = [
 
 /** 可选的主题标签。 */
 export const TOPIC_TAGS = [
-  "并网", "长时储能", "光储", "独立储能", "户用储能", "系统集成", "电芯", "PCS", "容量市场", "数据中心",
+  "并网", "长时储能", "光储", "独立储能", "户用储能", "系统集成", "电芯", "PCS", "容量市场", "数据中心", "工商储",
 ] as const;
 
+/** Feed facets use the same canonical tags as article classification. */
+export const FEED_FACETS = {
+  tech: [
+    { key: "lithium", tag: "锂电BESS", label: { zh: "锂电 BESS", en: "Lithium-ion BESS" } },
+    { key: "flow", tag: "液流电池", label: { zh: "液流电池", en: "Flow Batteries" } },
+    { key: "ldes", tag: "长时储能", label: { zh: "长时储能", en: "LDES" } },
+    { key: "grid-forming", tag: "构网型", label: { zh: "构网型", en: "Grid-Forming" } },
+    { key: "distributed", tag: "分布式储能", also: ["户用储能", "工商储"], label: { zh: "户储 / 工商储", en: "Residential / C&I" } },
+    { key: "vpp", tag: "VPP", label: { zh: "VPP", en: "VPP" } },
+  ],
+  role: [
+    { key: "developer", tag: "业主开发商", label: { zh: "业主 / 开发商", en: "Owners / Developers" } },
+    { key: "epc", tag: "EPC与集成", label: { zh: "EPC / 集成", en: "EPC / Integration" } },
+    { key: "equipment", tag: "设备供应", label: { zh: "设备供应", en: "Equipment Supply" } },
+    { key: "finance", tag: "投资与融资", label: { zh: "投资 / 融资", en: "Investment / Finance" } },
+    { key: "utility", tag: "电网与公用事业", label: { zh: "电网 / 公用事业", en: "Grid / Utilities" } },
+  ],
+} as const;
+
+// Explicit headline terms for articles published before the new tag vocabulary.
+export const LEGACY_FEED_TERMS: Readonly<Record<string, string>> = {
+  lithium: "锂离子|锂电|磷酸铁锂|lithium[- ]ion|(^|[^a-z])LFP([^a-z]|$)",
+  flow: "液流电池|液流储能|flow batter(y|ies)|(^|[^a-z])VRFB([^a-z]|$)",
+  ldes: "长时储能|长时电力储能|long[- ]duration (energy )?storage|(^|[^a-z])LDES([^a-z]|$)",
+  "grid-forming": "构网型|构网储能|grid[- ]forming",
+  distributed: "户储|户用储能|户用电池|工商储|工商业储能|residential (battery|storage)|C&I (storage|BESS)",
+  vpp: "虚拟电厂|virtual power plant|(^|[^a-z])VPP([^a-z]|$)",
+  developer: "开发商.*(中标|授标|获批)|储能项目.*(获批|中标)|developer.*(wins|awarded|secures approval)",
+  epc: "EPC.*(招标|中标|合同|签约)|系统集成.*(合同|订单)|EPC (contract|tender)|turnkey (contract|EPC)",
+  equipment: "(电芯|PCS|变流器|电池舱|储能系统).*(供货|采购|订单)|battery supply (deal|agreement|contract)",
+  finance: "融资关闭|完成融资|财务交割|融资协议|金融关闭|financial close|secures financing|raises (USD|[$])",
+  utility: "电网公司.*(采购|招标|接网|并网)|公用事业.*(采购|招标)|utility.*(procures|tenders)|grid connection approval",
+};
+
+export const FACET_TAGS = Object.values(FEED_FACETS).flatMap((options) => options.map((option) => option.tag));
+
 /** 可选的区域标签（按项目所在地或政策/监管适用地打标，而非企业总部或媒体所在地）。 */
-export const REGION_TAGS = [
-  "欧洲", "英国", "美国", "中东", "澳大利亚", "中国", "东南亚", "拉美",
-] as const;
+export const REGION_TAGS = [...new Set([...REGION_FILTER_KEYS, ...COUNTRIES.filter(c => c !== REGIONS.GLOBAL)])];
 
 /** 可选的实体标签（公司、机构、平台）。 */
 export const ENTITY_TAGS = [
@@ -69,34 +104,40 @@ export const TAG_SYNONYMS: Readonly<Record<string, string>> = {
   产品: "技术产品", 发布: "技术产品", 技术: "技术产品",
   观点: "观点分析", 评论: "观点分析", 分析: "观点分析",
   开源: "技术产品",
+  LFP: "锂电BESS", "lithium-ion": "锂电BESS", VRFB: "液流电池", "flow battery": "液流电池",
+  LDES: "长时储能", "grid-forming": "构网型", 工商业储能: "工商储", 户储: "户用储能",
+  南非: REGIONS.AFRICA, 埃及: REGIONS.AFRICA, 摩洛哥: REGIONS.AFRICA, 肯尼亚: REGIONS.AFRICA, 尼日利亚: REGIONS.AFRICA,
+  africa: REGIONS.AFRICA, "south africa": REGIONS.AFRICA, egypt: REGIONS.AFRICA, morocco: REGIONS.AFRICA, kenya: REGIONS.AFRICA, nigeria: REGIONS.AFRICA,
+  japan: "日本", 日本市场: "日本", korea: "韩国", "south korea": "韩国", 韩国市场: "韩国",
+  india: "印度", 印度市场: "印度", 马哈拉施特拉邦: "印度", maharashtra: "印度",
   // 区域别名：严格区分英国与欧盟/欧陆，不把北美/加拿大误归美国。
-  欧洲市场: "欧洲", 欧盟: "欧洲", 欧陆: "欧洲", 北欧: "欧洲", 西欧: "欧洲", 南欧: "欧洲", 东欧: "欧洲", 中欧: "欧洲",
-  德国: "欧洲", 意大利: "欧洲", 西班牙: "欧洲", 法国: "欧洲", 波兰: "欧洲", 荷兰: "欧洲", 比利时: "欧洲",
-  希腊: "欧洲", 爱尔兰: "欧洲", 瑞典: "欧洲", 芬兰: "欧洲", 丹麦: "欧洲", 挪威: "欧洲", 葡萄牙: "欧洲",
-  奥地利: "欧洲", 瑞士: "欧洲", 捷克: "欧洲", 罗马尼亚: "欧洲", 保加利亚: "欧洲", 匈牙利: "欧洲",
-  europe: "欧洲", eu: "欧洲", "european union": "欧洲", germany: "欧洲", italy: "欧洲", spain: "欧洲",
-  france: "欧洲", poland: "欧洲", netherlands: "欧洲", belgium: "欧洲", greece: "欧洲", ireland: "欧洲",
-  nordics: "欧洲", sweden: "欧洲", finland: "欧洲", denmark: "欧洲", norway: "欧洲", portugal: "欧洲",
+  欧洲市场: REGIONS.EUROPE, 欧盟: REGIONS.EUROPE, 欧陆: REGIONS.EUROPE, 北欧: REGIONS.EUROPE, 西欧: REGIONS.EUROPE, 南欧: REGIONS.EUROPE, 东欧: REGIONS.EUROPE, 中欧: REGIONS.EUROPE,
+  德国: REGIONS.EUROPE, 意大利: REGIONS.EUROPE, 西班牙: REGIONS.EUROPE, 法国: REGIONS.EUROPE, 波兰: REGIONS.EUROPE, 荷兰: REGIONS.EUROPE, 比利时: REGIONS.EUROPE,
+  希腊: REGIONS.EUROPE, 爱尔兰: REGIONS.EUROPE, 瑞典: REGIONS.EUROPE, 芬兰: REGIONS.EUROPE, 丹麦: REGIONS.EUROPE, 挪威: REGIONS.EUROPE, 葡萄牙: REGIONS.EUROPE,
+  奥地利: REGIONS.EUROPE, 瑞士: REGIONS.EUROPE, 捷克: REGIONS.EUROPE, 罗马尼亚: REGIONS.EUROPE, 保加利亚: REGIONS.EUROPE, 匈牙利: REGIONS.EUROPE,
+  europe: REGIONS.EUROPE, eu: REGIONS.EUROPE, "european union": REGIONS.EUROPE, germany: REGIONS.EUROPE, italy: REGIONS.EUROPE, spain: REGIONS.EUROPE,
+  france: REGIONS.EUROPE, poland: REGIONS.EUROPE, netherlands: REGIONS.EUROPE, belgium: REGIONS.EUROPE, greece: REGIONS.EUROPE, ireland: REGIONS.EUROPE,
+  nordics: REGIONS.EUROPE, sweden: REGIONS.EUROPE, finland: REGIONS.EUROPE, denmark: REGIONS.EUROPE, norway: REGIONS.EUROPE, portugal: REGIONS.EUROPE,
   英国市场: "英国", 大不列颠: "英国", 英格兰: "英国", 苏格兰: "英国", 威尔士: "英国", 北爱尔兰: "英国",
   uk: "英国", "u.k.": "英国", "united kingdom": "英国", britain: "英国", "great britain": "英国",
   gb: "英国", england: "英国", scotland: "英国", wales: "英国",
   美国市场: "美国", 美区: "美国", 加州: "美国", 德州: "美国", 德克萨斯: "美国", 纽约州: "美国", 亚利桑那: "美国", 内华达: "美国",
   us: "美国", "u.s.": "美国", usa: "美国", "u.s.a.": "美国", "united states": "美国",
   texas: "美国", california: "美国", ercot: "美国", caiso: "美国", pjm: "美国",
-  中东市场: "中东", 海湾: "中东", 海合会: "中东", 沙特: "中东", 沙特阿拉伯: "中东", 阿联酋: "中东",
-  阿布扎比: "中东", 迪拜: "中东", 阿曼: "中东", 卡塔尔: "中东", 科威特: "中东", 巴林: "中东", 约旦: "中东", 以色列: "中东",
-  "middle east": "中东", gcc: "中东", saudi: "中东", "saudi arabia": "中东", uae: "中东", "u.a.e.": "中东",
-  "abu dhabi": "中东", dubai: "中东", oman: "中东", qatar: "中东", kuwait: "中东", bahrain: "中东", jordan: "中东", israel: "中东",
+  中东市场: REGIONS.MIDDLE_EAST, 海湾: REGIONS.MIDDLE_EAST, 海合会: REGIONS.MIDDLE_EAST, 沙特: REGIONS.MIDDLE_EAST, 沙特阿拉伯: REGIONS.MIDDLE_EAST, 阿联酋: REGIONS.MIDDLE_EAST,
+  阿布扎比: REGIONS.MIDDLE_EAST, 迪拜: REGIONS.MIDDLE_EAST, 阿曼: REGIONS.MIDDLE_EAST, 卡塔尔: REGIONS.MIDDLE_EAST, 科威特: REGIONS.MIDDLE_EAST, 巴林: REGIONS.MIDDLE_EAST, 约旦: REGIONS.MIDDLE_EAST, 以色列: REGIONS.MIDDLE_EAST,
+  "middle east": REGIONS.MIDDLE_EAST, gcc: REGIONS.MIDDLE_EAST, saudi: REGIONS.MIDDLE_EAST, "saudi arabia": REGIONS.MIDDLE_EAST, uae: REGIONS.MIDDLE_EAST, "u.a.e.": REGIONS.MIDDLE_EAST,
+  "abu dhabi": REGIONS.MIDDLE_EAST, dubai: REGIONS.MIDDLE_EAST, oman: REGIONS.MIDDLE_EAST, qatar: REGIONS.MIDDLE_EAST, kuwait: REGIONS.MIDDLE_EAST, bahrain: REGIONS.MIDDLE_EAST, jordan: REGIONS.MIDDLE_EAST, israel: REGIONS.MIDDLE_EAST,
   澳大利亚市场: "澳大利亚", 澳洲: "澳大利亚", 澳洲市场: "澳大利亚", 新南威尔士: "澳大利亚", 昆士兰: "澳大利亚", 维多利亚州: "澳大利亚", 南澳: "澳大利亚", 西澳: "澳大利亚",
   australia: "澳大利亚", au: "澳大利亚", nsw: "澳大利亚", queensland: "澳大利亚",
   victoria: "澳大利亚", "south australia": "澳大利亚", "western australia": "澳大利亚",
   中国市场: "中国", 国内: "中国", 中国大陆: "中国", china: "中国", prc: "中国",
-  东南亚市场: "东南亚", 东盟: "东南亚", 菲律宾: "东南亚", 越南: "东南亚", 印尼: "东南亚", 印度尼西亚: "东南亚", 泰国: "东南亚", 马来西亚: "东南亚", 新加坡: "东南亚",
-  "southeast asia": "东南亚", asean: "东南亚", philippines: "东南亚", vietnam: "东南亚", indonesia: "东南亚",
-  thailand: "东南亚", malaysia: "东南亚", singapore: "东南亚",
-  拉丁美洲: "拉美", 拉美市场: "拉美", 南美: "拉美", 智利: "拉美", 巴西: "拉美", 墨西哥: "拉美", 哥伦比亚: "拉美", 秘鲁: "拉美", 阿根廷: "拉美",
-  "latin america": "拉美", latam: "拉美", "south america": "拉美", chile: "拉美", brazil: "拉美",
-  mexico: "拉美", colombia: "拉美", peru: "拉美", argentina: "拉美",
+  东南亚市场: REGIONS.APAC, 东盟: REGIONS.APAC, 菲律宾: REGIONS.APAC, 越南: REGIONS.APAC, 印尼: REGIONS.APAC, 印度尼西亚: REGIONS.APAC, 泰国: REGIONS.APAC, 马来西亚: REGIONS.APAC, 新加坡: REGIONS.APAC,
+  "southeast asia": REGIONS.APAC, asean: REGIONS.APAC, philippines: REGIONS.APAC, vietnam: REGIONS.APAC, indonesia: REGIONS.APAC,
+  thailand: REGIONS.APAC, malaysia: REGIONS.APAC, singapore: REGIONS.APAC,
+  拉丁美洲: REGIONS.LATIN_AMERICA, 拉美市场: REGIONS.LATIN_AMERICA, 南美: REGIONS.LATIN_AMERICA, 智利: REGIONS.LATIN_AMERICA, 巴西: REGIONS.LATIN_AMERICA, 墨西哥: REGIONS.LATIN_AMERICA, 尼加拉瓜: REGIONS.LATIN_AMERICA, 哥伦比亚: REGIONS.LATIN_AMERICA, 秘鲁: REGIONS.LATIN_AMERICA, 阿根廷: REGIONS.LATIN_AMERICA,
+  "latin america": REGIONS.LATIN_AMERICA, latam: REGIONS.LATIN_AMERICA, "south america": REGIONS.LATIN_AMERICA, chile: REGIONS.LATIN_AMERICA, brazil: REGIONS.LATIN_AMERICA,
+  mexico: REGIONS.LATIN_AMERICA, nicaragua: REGIONS.LATIN_AMERICA, colombia: REGIONS.LATIN_AMERICA, peru: REGIONS.LATIN_AMERICA, argentina: REGIONS.LATIN_AMERICA,
 };
 
 /** 网页前端展示的标签名：把内部斜杠写法换成自然短词，null 表示不对读者展示（存储、接口与后台仍保留原标签）。 */

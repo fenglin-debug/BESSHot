@@ -74,3 +74,62 @@ test("a required offsite backup is reported when the store is missing or the las
   assert.equal(optedOutQuiet[0]!.key, "backup.stale");
   assert.equal(optedOutQuiet[0]!.level, "later");
 });
+
+test("backup alerts reflect actual uploaded objects when both packing and upload fail", async () => {
+  process.env.NODE_ENV = "test";
+  process.env.OFFSITE_BACKUP_REQUIRED = "true";
+  for (const key of STORE) process.env[key] = "fictional";
+
+  const now = Date.now();
+  const at = new Date(now).toISOString();
+
+  // Case 1: filesError + uploadError with zero uploaded objects -> no "数据库已上传", both errors shown.
+  await sql`
+    INSERT INTO settings (key, value, updated_by)
+    VALUES ('backup.last', ${sql.json({ at, uploaded: false, objects: [], filesError: "tar failed", uploadError: "HTTP 403" })}, 'test')
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+  `;
+  const bothFailed = backupFindings(await collectFindings(now)) as Array<{ key: string; level: string; title: string; detail?: string }>;
+  assert.equal(bothFailed.length, 1);
+  assert.doesNotMatch(bothFailed[0]!.detail ?? "", /数据库已上传/);
+  assert.match(bothFailed[0]!.detail ?? "", /附件打包失败：tar failed/);
+  assert.match(bothFailed[0]!.detail ?? "", /异地上传失败：HTTP 403/);
+
+  // Case 2: filesError with remote .dump uploaded -> reports "数据库已上传" and filesError.
+  await sql`
+    INSERT INTO settings (key, value, updated_by)
+    VALUES ('backup.last', ${sql.json({
+      at,
+      uploaded: false,
+      objects: [{ key: "daily/aihot-20261203.dump", bytes: 100, sha256: "abc" }],
+      filesError: "tar failed",
+    })}, 'test')
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+  `;
+  const dumpOnly = backupFindings(await collectFindings(now)) as Array<{ detail?: string }>;
+  assert.match(dumpOnly[0]!.detail ?? "", /数据库已上传；附件打包失败：tar failed/);
+
+  // Case 3: uploadError after .dump uploaded (.tar.gz failed) -> reports "本地已备份", "数据库已上传", and uploadError.
+  await sql`
+    INSERT INTO settings (key, value, updated_by)
+    VALUES ('backup.last', ${sql.json({
+      at,
+      uploaded: false,
+      objects: [{ key: "daily/aihot-20261203.dump", bytes: 100, sha256: "abc" }],
+      uploadError: "HTTP 403",
+    })}, 'test')
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+  `;
+  const partialUpload = backupFindings(await collectFindings(now)) as Array<{ detail?: string }>;
+  assert.match(partialUpload[0]!.detail ?? "", /本地已备份；数据库已上传；异地上传失败：HTTP 403/);
+
+  // Case 4: uploadError with zero uploaded objects -> reports "本地已备份" and uploadError, no "数据库已上传".
+  await sql`
+    INSERT INTO settings (key, value, updated_by)
+    VALUES ('backup.last', ${sql.json({ at, uploaded: false, objects: [], uploadError: "HTTP 403" })}, 'test')
+    ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+  `;
+  const noneUploaded = backupFindings(await collectFindings(now)) as Array<{ detail?: string }>;
+  assert.match(noneUploaded[0]!.detail ?? "", /本地已备份；异地上传失败：HTTP 403/);
+  assert.doesNotMatch(noneUploaded[0]!.detail ?? "", /数据库已上传/);
+});

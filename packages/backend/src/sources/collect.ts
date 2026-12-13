@@ -1,16 +1,19 @@
 // Collection run for one source: fetch listing → filter → store material → enqueue processing.
 // A failed fetch never advances the success cursor; the source's health reflects consecutive failures.
 import { sql, type Db } from "../db.ts";
+import { config } from "../config.ts";
 import { fillScheduledPublications, FUTURE_TOLERANCE_MS, resolveMaterialIdentity, reuseExternalMaterialIdentities, STALE_ON_DISCOVERY_MS, upsertMaterial } from "../content/materials.ts";
 import { PresentationMismatch } from "../content/presentation.ts";
 import { HttpStatusError } from "../lib/http-fetch.ts";
 import { identityKeyForUrl } from "../lib/url.ts";
 import { sha256 } from "../lib/ids.ts";
+import { redactJobError } from "../lib/redact.ts";
+import { logError } from "../lib/log-error.ts";
 import { enqueue, QUEUES } from "../jobs/queue.ts";
 import { shutdownSignal } from "../lib/shutdown.ts";
 import { runOwner } from "../jobs/runs.ts";
 import { queueProcessing } from "../jobs/content.ts";
-import { JINA_URL_PATTERN } from "../providers/jina.ts";
+import { JINA_URL_PATTERN, stripJinaPrefix } from "../providers/jina.ts";
 import { BudgetExceededError, completeReceipt } from "../providers/receipts.ts";
 import { socialdataServerError } from "../providers/socialdata.ts";
 import { fetchRss } from "./rss.ts";
@@ -28,15 +31,16 @@ import { fetchArticleCover, hasPicture, type Cover } from "../content/cover.ts";
 export interface CollectResult {
   sourceId: string;
   status: "ok" | "failed" | "skipped";
+  outcome?: CollectionOutcome;
   found: number;
   created: number;
   revised: number;
   error?: string;
 }
 
-export async function loadSource(id: string): Promise<SourceRow | null> {
-  const [s] = await sql<SourceRow[]>`
-    SELECT id, name, kind, config, tier, participation_mode, uses, interval_minutes, enabled, cursor, fail_count
+export async function loadSource(id: string): Promise<(SourceRow & { last_error: string | null }) | null> {
+  const [s] = await sql<(SourceRow & { last_error: string | null })[]>`
+    SELECT id, name, kind, config, tier, participation_mode, uses, interval_minutes, enabled, cursor, fail_count, last_error
     FROM sources WHERE id = ${id}`;
   return s ?? null;
 }
@@ -302,11 +306,52 @@ async function store(sourceId: string, kind: string, candidates: CollectionCandi
  * because waiting longer bought nothing: 2026-11-21..26, in 455 of the 456 waits over 90 minutes after such a
  * failure, other searches already worked meanwhile, and one shard went 21 hours unread. "source": anything else.
  */
-type FailureCause = "budget" | "provider" | "source";
+const DNS_ADDRESS_REFUSED = /^Blocked (private|proxy) address for ([a-z0-9.-]+)$/i;
+export const SHARED_DNS_MIN_HOSTS = 3;
 
-function failureCause(error: unknown): FailureCause {
+/** A literal can be rejected by the same guard without any DNS lookup. */
+export function refusedDnsHost(message: string | null): string | null {
+  const host = message?.match(DNS_ADDRESS_REFUSED)?.[2]?.toLowerCase().replace(/^www\.|\.$/g, "");
+  return host && host.includes(".") && !/^[\d.]+$/.test(host) ? host : null;
+}
+
+type FailureCause = "budget" | "provider" | "access" | "dns-address-refused" | "parse" | "configuration" | "processing";
+type CollectionOutcome = FailureCause | "updated" | "unchanged";
+
+function failureCause(error: unknown, stage: "configuration" | "listing" | "processing" = "listing", message?: string): FailureCause {
   if (error instanceof BudgetExceededError) return "budget";
-  return socialdataServerError(error) ? "provider" : "source";
+  if (socialdataServerError(error)) return "provider";
+  if (stage !== "listing") return stage;
+  if (refusedDnsHost(message ?? null)) return "dns-address-refused";
+  return error instanceof FetchError || error instanceof SyntaxError ? "parse" : "access";
+}
+
+/** A guarded direct fetch worked again. Replace the next checks of other guarded direct feeds,
+ * on a ten-minute spread and never earlier than their ordinary interval from the last check. */
+async function expediteSharedDnsRecovery(source: SourceRow, recoveredError: string | null): Promise<void> {
+  if (config.egressProxyUrl || config.allowPrivateNetworkFetch || !recoveredError?.startsWith("Blocked private address for ")) return;
+  const host = refusedDnsHost(recoveredError);
+  const listing = URL.parse(String(source.config.feedUrl ?? source.config.url ?? ""));
+  if (!listing || config.privateFeedHosts.length || source.kind === "x_search" || stripJinaPrefix(listing.href) !== listing.href) return;
+  if (!host) return;
+  const peers = await sql<{ id: string; last_error: string }[]>`
+    SELECT id, last_error FROM sources WHERE enabled AND kind IN ('rss', 'web_list', 'json_list')
+      AND last_error LIKE 'Blocked private address for %' AND coalesce(config->>'url', '') NOT LIKE ${JINA_URL_PATTERN}`;
+  const candidates = peers.filter(peer => refusedDnsHost(peer.last_error));
+  if (new Set([host, ...candidates.map(peer => refusedDnsHost(peer.last_error))]).size < SHARED_DNS_MIN_HOSTS) return;
+  await sql`UPDATE sources SET next_fetch_at = least(next_fetch_at,
+      greatest(last_fetch_at + make_interval(mins => interval_minutes),
+        now() + make_interval(mins => 1 + ((hashtext(id)::bigint & 2147483647) % 10)::int)))
+    WHERE id = ANY(${candidates.map(peer => peer.id)}::text[]) AND enabled
+      AND last_error LIKE 'Blocked private address for %' AND next_fetch_at > now() + interval '10 minutes'`;
+}
+
+function collectionErrorText(error: unknown): string {
+  // undici may wrap the connect-time guard; keep that signal without storing wrapper diagnostics.
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 4; cause = cause.cause, depth++) {
+    if (refusedDnsHost(cause.message)) return cause.message;
+  }
+  return redactJobError(error instanceof Error ? error.message : String(error)).slice(0, 1000);
 }
 
 /**
@@ -315,8 +360,9 @@ function failureCause(error: unknown): FailureCause {
  * after each one, up to six hours, the provider's waits one interval; a full budget waits 15 minutes and
  * counts nothing.
  */
-async function recordFetch(db: Db, sourceId: string, runId: number, run: { found: number; created: number; detail: object | null } & ({ cursor: Record<string, unknown> } | { error: string; cause: FailureCause })): Promise<void> {
-  const detail = run.detail ? db.json(run.detail as never) : null;
+async function recordFetch(db: Db, sourceId: string, runId: number, run: { found: number; created: number; detail: object | null } & ({ cursor: Record<string, unknown>; revised?: number } | { error: string; cause: FailureCause })): Promise<void> {
+  const outcome: CollectionOutcome = "cursor" in run ? (run.created || run.revised ? "updated" : "unchanged") : run.cause;
+  const detail = db.json({ ...run.detail, outcome });
   if ("cursor" in run) {
     const changed = await db`UPDATE fetch_runs SET status = 'ok', finished_at = now(), found_count = ${run.found}, new_count = ${run.created},
       detail = nullif(coalesce(detail,'{}'::jsonb) || coalesce(${detail}::jsonb,'{}'::jsonb),'{}'::jsonb) WHERE id = ${runId} AND status = 'running'`;
@@ -358,10 +404,12 @@ export async function collectSource(sourceId: string, opts: { force?: boolean; x
   let created = 0;
   let revised = 0;
   let found = 0;
+  let stage: "configuration" | "listing" | "processing" = "configuration";
   try {
     // A config entry this kind does not implement fails the run, visibly, instead of being ignored.
     const unsupported = unsupportedConfig(source.kind, source.config);
     if (unsupported.length) throw new FetchError(`unsupported config: ${unsupported.join(", ")}`);
+    stage = "listing";
     let candidates: CollectionCandidate[];
     let paidReceiptIds: number[] = [];
     let learnedXUserId: string | null = null;
@@ -401,6 +449,7 @@ export async function collectSource(sourceId: string, opts: { force?: boolean; x
       detail = { pages: x.pages, truncated: x.truncated, backlog: x.backlog.length, backlogPages: x.backlogPages, dropped: x.dropped };
     }
     found = candidates.length;
+    stage = "processing";
     candidates = await listingEntries(source, candidates);
     // Admission of old archive entries and detail recovery both need the same stored identities.
     // A later date correction must still reach material that was already admitted without a date.
@@ -446,22 +495,27 @@ export async function collectSource(sourceId: string, opts: { force?: boolean; x
     if (firstImport) nextCursor.initializedAt = new Date().toISOString();
     nextCursor.lastOkAt = new Date().toISOString();
     await sql.begin(async (tx) => {
-      await recordFetch(tx, sourceId, run!.id, { found, created, detail, cursor: nextCursor });
+      await recordFetch(tx, sourceId, run!.id, { found, created, revised, detail, cursor: nextCursor });
       if (learnedXUserId) {
         await tx`UPDATE sources SET config = jsonb_set(config, '{xUserId}', to_jsonb(${learnedXUserId}::text)) WHERE id = ${sourceId} AND config->>'xUserId' IS NULL`;
       }
       for (const receiptId of paidReceiptIds) await completeReceipt(tx, receiptId);
     });
-    return { sourceId, status: "ok", found, created, revised };
+    // Recovery pacing has no bearing on the committed collection outcome or the safety guard.
+    await expediteSharedDnsRecovery(source, source.last_error).catch(error => {
+      console.warn(JSON.stringify({ level: "warn", msg: "could not reschedule feeds after direct DNS recovery", err: logError(error) }));
+    });
+    return { sourceId, status: "ok", outcome: created || revised ? "updated" : "unchanged", found, created, revised };
   } catch (error) {
     if (shutdownSignal.signal.aborted) {
       await sql`UPDATE fetch_runs SET status = 'skipped', finished_at = now(), found_count = ${found}, new_count = ${created},
         error = 'worker stopped before collection completed' WHERE id = ${run!.id} AND status = 'running'`;
       throw error;
     }
-    const message = String(error instanceof Error ? error.message : error).slice(0, 1000);
-    await sql.begin(tx => recordFetch(tx, sourceId, run!.id, { found, created, detail: null, error: message, cause: failureCause(error) }));
-    return { sourceId, status: "failed", found, created, revised, error: message };
+    const message = collectionErrorText(error);
+    const cause = failureCause(error, stage, message);
+    await sql.begin(tx => recordFetch(tx, sourceId, run!.id, { found, created, detail: null, error: message, cause }));
+    return { sourceId, status: "failed", outcome: cause, found, created, revised, error: message };
   }
 }
 
@@ -487,7 +541,7 @@ function coveredTo(m: SourceRow): bigint {
  * its late posts and, read on its own, the posts below it), and the stretches still unread are kept on
  * one account of the shard, so they survive a change of shards without every later shard buying them.
  */
-export async function collectXShard(key: string, sourceIds: string[]): Promise<{ key: string; status: "ok" | "failed" | "skipped"; accounts: number; found: number; created: number; error?: string }> {
+export async function collectXShard(key: string, sourceIds: string[]): Promise<{ key: string; status: "ok" | "failed" | "skipped"; outcome?: CollectionOutcome; accounts: number; found: number; created: number; error?: string }> {
   const members = (
     await sql<SourceRow[]>`
       SELECT id, name, kind, config, tier, participation_mode, uses, interval_minutes, enabled, cursor, fail_count
@@ -550,21 +604,21 @@ export async function collectXShard(key: string, sourceIds: string[]): Promise<{
       }
       for (const receiptId of read.receiptIds) await completeReceipt(tx, receiptId);
     });
-    return { key, status: "ok", accounts: members.length, found, created };
+    return { key, status: "ok", outcome: created ? "updated" : "unchanged", accounts: members.length, found, created };
   } catch (error) {
     if (shutdownSignal.signal.aborted) {
       await sql`UPDATE fetch_runs SET status = 'skipped', finished_at = now(), error = 'worker stopped before collection completed'
         WHERE id IN ${sql([...runs.values()])} AND status = 'running'`;
       throw error;
     }
-    const message = String(error instanceof Error ? error.message : error).slice(0, 1000);
+    const message = collectionErrorText(error);
     const cause = failureCause(error);
     await sql.begin(async tx => {
       for (const m of members) {
         await recordFetch(tx, m.id, runs.get(m.id)!, { found: 0, created: 0, detail: { shard: key, accounts: members.length }, error: message, cause });
       }
     });
-    return { key, status: "failed", accounts: members.length, found, created, error: message };
+    return { key, status: "failed", outcome: cause, accounts: members.length, found, created, error: message };
   }
 }
 

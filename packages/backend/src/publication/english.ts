@@ -26,7 +26,7 @@ import { sha256 } from "../lib/ids.ts";
 import { mentionsIn } from "./mentions.ts";
 import type { V1ItemPayload } from "./items.ts";
 import { siteUrl } from "./links.ts";
-import { COMPOSED_OVERVIEW, SECTION_KEY, type ComposedOverview, type dailyWithNotes, type FeedIssue, type V1DailyResponse, type V1PeriodResponse, type v1Dailies, type v1Periods } from "./reports.ts";
+import { COMPOSED_OVERVIEW, SECTION_KEY, type ComposedOverview, type FeedIssue, type V1DailyResponse, type V1PeriodResponse, type v1Dailies, type v1Periods } from "./reports.ts";
 import { publicSourceName } from "./rules.ts";
 import { cardText, type v1HotTopics, type v1Story } from "./stories.ts";
 import { monogramOf } from "./topics.ts";
@@ -196,7 +196,21 @@ const hotStrip = (h: HotStripEntry, c: Copy): HotStripEntry => ({
 });
 
 export const timeline: Overlay<TimelineResponse> = (r, c) => ({
-  ...r, cards: r.cards.map((card) => ({ ...card, item: feedItem(card.item, c) })), hot: r.hot && r.hot.map((h) => hotStrip(h, c)),
+  ...r,
+  cards: r.cards.map((card) => ({
+    ...card, item: feedItem(card.item, c),
+    ...(card.coverage && {
+      coverage: {
+        ...card.coverage,
+        title: c.one("headline", card.coverage.title),
+        sources: [...new Set(card.coverage.sources.map((name) => c.one("name", name)))],
+        reports: card.coverage.reports.map((report) => ({
+          ...report, title: c.one("headline", report.title, report.id), source: source(report.source, c),
+        })),
+      },
+    }),
+  })),
+  hot: r.hot && r.hot.map((h) => hotStrip(h, c)),
 });
 
 export const pool: Overlay<PoolResponse> = (r, c) => ({ ...r, items: r.items.map((it) => feedItem(it, c)) });
@@ -420,12 +434,12 @@ export const availability: Overlay<Record<string, ItemAvailability>> = (r, c) =>
   }];
 }));
 
-// v1 answers in English: lang=en on /api/v1 and /api/v1/agent, and the MCP tools' lang "en". Each text as the pages
+// v1 answers in English: lang=en on /api/v1. Each text as the pages
 // say it, field by field (v1 shows a few texts in places the pages do not, and a missing one must not hold back the
 // rest). Programs read the JSON ("json"): a source keeps the name it is stored under, which they filter and fingerprint
 // by. Agents read text ("text"): a source reads by its public name in English, as on the pages.
 
-/** Who reads a v1 answer: a program (JSON) or an agent (the Markdown and the MCP tools' text). */
+/** Public JSON translation mode. */
 export type V1Reader = "json" | "text";
 
 const v1Source = <S extends { name: string }>(s: S, c: Copy, by: V1Reader): S => (by === "text" ? { ...s, name: c.one("name", publicSourceName(s.name)) } : s);
@@ -474,16 +488,6 @@ export const v1DailyAnswer = (by: V1Reader): Overlay<V1DailyResponse> => (r, c) 
     },
   };
 };
-
-/** The Agent daily reads its body and the notes about related developments from the same translations. */
-type DailyWithNotes = NonNullable<Awaited<ReturnType<typeof dailyWithNotes>>>;
-export const v1DailyWithNotes = (by: V1Reader): Overlay<DailyWithNotes> => async (daily, c) => ({
-  ...daily,
-  body: await v1DailyAnswer(by)(daily.body, c),
-  notes: by === "json" ? daily.notes : new Map([...daily.notes].map(([key, n]) => [
-    key, { ...n, related: n.related.map((x) => ({ ...x, title: c.one("headline", x.title) })) },
-  ])),
-});
 
 /** A weekly or monthly; an overview composed by rule is said in English from the titles it names, as on its page. */
 export const v1PeriodAnswer = (kind: "weekly" | "monthly", by: V1Reader): Overlay<V1PeriodResponse> => (r, c) => {

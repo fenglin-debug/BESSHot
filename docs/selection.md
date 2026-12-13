@@ -6,7 +6,7 @@
 2. **预筛**（`prefilter.md`）：这是不是本行业的事。宽进，只拦明显无关的：`BLOCK` 的资料不出现在任何公开页面；`PASS` 和拿不准的 `UNKNOWN` 继续往下走。只有标题、没有正文、订阅摘要或帖子文字的普通文章先等待材料，不评分、不凭标题写文案，也不进入公开池；材料补齐产生新修订后再判断。可展示的空文字或纯链接原帖沿用原有评分与原样展示规则。
 3. **评分**（`selection-score.md`）：同一份评分标准独立打两次分（0–100）。**两次之和 ≥ 2 × 门槛**就够分，门槛按信源分级不同，信源类别还能把某些官方信源的门槛抬高；够分的还要过第 6 步的去重才进精选。页面上显示的分数是两次的平均（向下取整）。
 4. **结构化**（`structure.md`）：和评分同时进行。给出分类和标签（页面上显示的就是这一份）、主体公司，判断这篇是一条具体新闻、讲多件事的综合稿，还是材料不够、说不清；是具体新闻的，抽出它的事实（谁、做了什么、对什么、什么时候）和原文里的出处、前提条件。主题页、事件归组和日报都靠它。
-5. **写标题摘要**：等结构化完成再写。入选的和差一点入选的（平均分高于 `understandFloor`），按 `content-understanding.md` 写中文标题、答案先行的摘要和推荐理由；其余的按 `summarize-*.md` 写简短的标题摘要，进“全部动态”。浏览“全部动态”（网页列表，接口、给 Agent 的最新列表和 MCP 的全部模式，“全部动态”RSS）只出平均分不低于 `browseFloor` 的资料，没评上分的照常出；带搜索词时仍搜全部。X 帖子没有正文或只含链接时，保留原帖的链接、图片和引用，不调用写作或翻译模型，也不生成“请补充正文”的文案；已经取得实际正文的 X 长文照常处理。写好的文字用了 `industry/wording.ts` 里列出的词时，再让模型只改这些词一次（`mend-wording.md`）。
+5. **写标题摘要**：等结构化完成再写。入选的和差一点入选的（平均分高于 `understandFloor`），按 `content-understanding.md` 输出 `itemType`、`authorRole`、`editorialJudgment`、`titleZh`、`summaryZh`。写作独立读取原文，公开标签来自结构化和已核验主体，历史回答中多出的 `tags` 不参与合并。其余的按 `summarize-*.md` 写简短的标题摘要，进“全部动态”。浏览“全部动态”（网页列表，接口、给 Agent 的最新列表和 MCP 的全部模式，“全部动态”RSS）只出平均分不低于 `browseFloor` 的资料，没评上分的照常出；带搜索词时仍搜全部。X 帖子没有正文或只含链接时，保留原帖的链接、图片和引用，不调用写作或翻译模型，也不生成“请补充正文”的文案；已经取得实际正文的 X 长文照常处理。写好的文字用了 `industry/wording.ts` 里列出的词时，再让模型只改这些词一次（`mend-wording.md`）。
 6. **归组与去重**（`group-*.md`）：不同来源报道的同一件事归成一个事件，事件页有综述（`story-digest.md`），“热门”按事件排。修改综述提示词前，可用 [综述评测](story-digest-evaluation.md) 在同一批事件上把现有提示词和候选提示词并排比较。分数够了的资料要等归组完成才进精选：模型同时判断它和精选里已有的报道是不是同一条新闻，以及它有没有精选还没给过的具体信息。
    - 同一条新闻的几篇报道都可以入选：网页上折成一个阅读组；API、RSS 和同步接口每条新闻只出一条，由代表报道出面：官方一手优先；其次是核实过的官方账号（填了 `publisherRole` 和 `owner_entity_id` 的 `T1_5` 账号，新闻的主体正是这家公司，机构先于个人）；再往后是有全文的、分数高的、发得早的。
    - 不是同一条新闻、但没有新信息的（换个说法再介绍一遍已经披露的能力、只是上架到别的平台、只重复已选要点的汇总），不进精选，留在“全部动态”。讲多件事的综合稿不单独成事件，只挂到它提到的事件上，有精选没覆盖的重要内容才入选；材料不够、确认不了是哪条新闻的，不进精选。
@@ -93,11 +93,51 @@ node --env-file=.env scripts/eval-selection.ts --gold .data/gold.jsonl --split d
 
 上传多模型报告时，同一 `caseId` 在各模型下须使用相同的 `gold` 标注，模型的 `decision` 可以不同。标注冲突的报告会在写入前被拒绝，避免同一条资料在并排比较时出现不同的人工答案；不提供逐例 `cases` 的报告仍可导入。
 
-- 该选没选上，多半是评分标准里没说清它为什么重要：在 `selection-score.md` 里把这类价值写进“必须正常评价”的部分，给出例子。
-- 不该选却选上了，多半是噪声没压住：写进“必须压住”的部分。
+- 该选没选上，多半是评分标准里没说清它为什么重要：在 `selection-score.md` 的“校正与噪声上限”补充正常评价的例子。
+- 不该选却选上了，多半是噪声没压住：在同一节明确噪声对应的维度和上限。
 - 整体偏松或偏紧，而判错的条目分数都贴着门槛，再调 `industry/selection.ts` 的门槛。
 
 先改标准，再动门槛：门槛只能整体移动，解决不了“哪一类判错了”。每改一次跑一遍，SelectBench 里能看到每一版的对比。比较模型时不要只看有效输出 F1：如果覆盖率明显不同，还要一起看完整准确率；高分但经常无法完成结构化判断的模型，不应被失败样本从分母里“隐藏”掉。
+
+## 核对提示词变更
+
+每次只比较相同来源、材料修订、模型和任务组合。保留两次独立评分、全文证据、引用归属、长短帖分流和专业批注。用人工标注的留出集核对相关性、精选边界、类别与地区、项目阶段、功率与容量的归属、条件原句以及旧事复盘。分开看冷启动与稳定期，检查未完成任务、耗时、错误、备用和重试。不能靠少处理材料、降低通过率或省去独立评分来降低用量。
+
+后台“模型与评测”按用途和版本列出输入和输出。若要与供应商的北京日账单核对，可在同一部署的只读连接上运行下列查询。默认取昨天结束的七个完整北京日，不改变任务或发起模型请求。
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '5s';
+SET LOCAL lock_timeout = '500ms';
+WITH periods AS (
+  SELECT date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai') AS until_bj
+), attempts AS (
+  SELECT (a.started_at AT TIME ZONE 'Asia/Shanghai')::date AS day_bj,
+         a.service, a.model, r.purpose, r.request->>'promptVersion' AS version,
+         a.status, a.attempt,
+         (a.usage->>'prompt_tokens')::bigint AS i,
+         coalesce((a.usage #>> '{prompt_tokens_details,cached_tokens}')::bigint,
+                  (a.usage->>'prompt_cache_hit_tokens')::bigint) AS h,
+         (a.usage->>'completion_tokens')::bigint AS o
+  FROM receipt_attempts a JOIN receipts r ON r.id = a.receipt_id
+  CROSS JOIN periods p
+  WHERE a.origin = 'live' AND a.model IS NOT NULL
+    AND a.started_at >= ((p.until_bj - interval '7 days') AT TIME ZONE 'Asia/Shanghai')
+    AND a.started_at < (p.until_bj AT TIME ZONE 'Asia/Shanghai')
+)
+SELECT day_bj, service, model, purpose, version, count(*) AS attempts,
+       count(*) FILTER (WHERE attempt > 1) AS later_attempts,
+       count(*) FILTER (WHERE status IN ('unknown','pending')) AS unsettled,
+       count(*) FILTER (WHERE i IS NULL OR o IS NULL) AS incomplete_usage,
+       count(*) FILTER (WHERE h IS NULL OR i IS NULL OR h < 0 OR h > i) AS unclassified_cache,
+       sum(i) AS known_input, sum(o) AS known_output,
+       sum(h) FILTER (WHERE h BETWEEN 0 AND i) AS hit,
+       sum(i-h) FILTER (WHERE h BETWEEN 0 AND i) AS miss
+FROM attempts GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5;
+ROLLBACK;
+```
+
+输入已包含缓存命中，总量只加输入与输出。缓存未知不算未命中，缺失用量不能当零。对账时分开处理仅输入的向量请求、共用密钥的独立脚本及跨午夜的在途请求。重试要计入用量，等待任务和已复用的回执不重复算。按供应商每档实价另算费用。未通过质量和资源对照前，不将提示词长度降幅当作全站实测收益。
 
 ## 换模型
 

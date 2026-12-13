@@ -1,6 +1,11 @@
-// Public read layer, item level. Every exit (site API, v1, RSS, MCP, sitemap) reads
+import { professionalComment } from "@aihot/industry/insights";
+// Public read layer, item level. Every exit (site API, v1, RSS, sitemap) reads
 // items through these columns and views; which rows are public is decided by scope.ts.
-import { CATEGORY_KEYS, regionFilterTags, toPublicApiCategory, type CategoryKey, type ChannelKey, type PublicApiCategoryKey, type RegionFilterKey } from "@aihot/contracts/taxonomy";
+import { LEGACY_FEED_TERMS } from "@aihot/industry/taxonomy";
+import { normalizeCountry, regionOfCountry, isPublicationRegion, type PublicationRegion } from "@aihot/industry/countries";
+import { cardTagSqlPattern, findCardTagRule, pickCardTagKeys, UNCLASSIFIED_CARD_TAG } from "@aihot/contracts/card-tags";
+import { formatPowerCapacity } from "@aihot/contracts/units";
+import { CATEGORY_KEYS, feedFacet, normalizeRegionFilter, toPublicApiCategory, type CategoryKey, type ChannelKey, type FeedFacet, type FeedFacetKey, type PublicApiCategoryKey, type RegionFilterKey } from "@aihot/contracts/taxonomy";
 import { STORY_INDEX_MIN_SOURCES, type FeedItemSummary, type ItemSummary, type MediaView, type XPostView } from "@aihot/contracts/site";
 import { itemUrl } from "./links.ts";
 import { POLICY, SITE } from "@aihot/site";
@@ -9,6 +14,7 @@ import { isChineseText } from "../lib/text.ts";
 import { isEmptyOrLinkOnly, quotedTweetIdSql, withXArticle } from "../content/posts.ts";
 import { proxiedImage, proxiedImageSet } from "../media/imgproxy.ts";
 import { sourceOwnsPost } from "../sources/account.ts";
+import { parseProjectLead, projectLeadColumn } from "./project-lead.ts";
 import { displayTags, publicSourceName } from "./rules.ts";
 import { foldableSelectionCondition, seatedCondition, storyReportCondition } from "./scope.ts";
 
@@ -18,7 +24,11 @@ export interface ItemRow {
   original_title: string | null;
   summary: string | null;
   reason: string | null;
+  project?: unknown;
   category: string | null;
+  country?: string | null;
+  region?: PublicationRegion | null;
+  coverage_key?: string | null;
   tags: string[];
   score: number | null;
   selected: boolean;
@@ -57,12 +67,13 @@ export const PUBLIC_ITEM_COLUMNS = sql`p.article_id AS id, p.title, p.summary, p
 
 /** Columns every item listing selects. Internal judgement details never leave this layer. */
 export const ITEM_COLUMNS = sql`
-  ${PUBLIC_ITEM_COLUMNS}, p.original_title, p.reason, p.tags, p.score,
+  ${PUBLIC_ITEM_COLUMNS}, p.original_title, p.reason, p.country, p.region, p.coverage_key, p.tags, p.score,
   p.selected, p.seat, p.channel, p.discovered_at, p.timeline_at, p.visibility,
   p.body_mode, p.suppress_original, p.indexable, p.fact_id, s.id AS source_id, s.participation_mode AS source_mode,
   CASE WHEN NOT p.suppress_original THEN a.x_post END AS x_post,
   CASE WHEN p.body_mode = 'full' THEN a.x_article - 'html' END AS x_article,
   a.author, a.language,
+  ${projectLeadColumn()} AS project,
   CASE WHEN NOT p.suppress_original AND s.kind = 'x_search' AND ${sourceOwnsPost(sql`s.config`, sql`a.x_post`)} THEN s.icon_url END AS author_avatar_url,
   st.public_id::text AS story_public_id, st.title AS story_title,
   CASE WHEN p.channel = 'x' AND NOT p.suppress_original THEN tr.body_text END AS zh_text,
@@ -131,7 +142,7 @@ export function categoryCondition(category: CategoryKey | null | undefined) {
   return sql`AND p.category = ${category}`;
 }
 
-/** The public API's, RSS's and MCP's filter: every category the site publishes as this one (PUBLIC_CATEGORIES). */
+/** The public API's, RSS's filter: every category the site publishes as this one (PUBLIC_CATEGORIES). */
 export function publicCategoryCondition(category: PublicApiCategoryKey | null | undefined) {
   if (!category) return sql``;
   return sql`AND p.category IN ${sql(CATEGORY_KEYS.filter((k) => toPublicApiCategory(k) === category))}`;
@@ -139,12 +150,39 @@ export function publicCategoryCondition(category: PublicApiCategoryKey | null | 
 
 export function tagCondition(tag: string | null | undefined) {
   if (!tag) return sql``;
+  const region = normalizeRegionFilter(tag);
+  if (region) return regionCondition(region);
+  const country = normalizeCountry(tag);
+  if (country) return regionCondition(regionOfCountry(country));
+  if (tag === UNCLASSIFIED_CARD_TAG) return sql`AND p.category IS NULL`;
+  const rule = findCardTagRule(tag);
+  if (rule) {
+    const heading = sql`concat_ws(' ', p.title, CASE WHEN NOT p.suppress_original THEN nullif(p.original_title, '') END)`;
+    const content = sql`concat_ws(' ', ${heading}, nullif(p.summary, ''))`;
+    const matchesHeading = rule.heading ? sql`${heading} ~* ${cardTagSqlPattern(rule.heading)}` : sql`false`;
+    const matchesContent = rule.content ? sql`OR ${content} ~* ${cardTagSqlPattern(rule.content)}` : sql``;
+    const matchesTags = rule.dbTags ? sql`OR p.tags && ${[...rule.dbTags]}::text[]` : sql``;
+    const matchesCategory = rule.categories ? sql`OR p.category IN ${sql([...rule.categories])}` : sql``;
+    const exclude = rule.excludeHeading ? sql`AND ${heading} !~* ${cardTagSqlPattern(rule.excludeHeading)}` : sql``;
+    return sql`AND (${matchesHeading} ${matchesContent} ${matchesTags} ${matchesCategory}) ${exclude}`;
+  }
   return sql`AND p.tags @> ${[tag]}::text[]`;
 }
 
+/** Cards and filters both read the persisted region, never infer from country at query time. */
 export function regionCondition(region: RegionFilterKey | null | undefined) {
   if (!region) return sql``;
-  return sql`AND p.tags && ${[...regionFilterTags(region)]}::text[]`;
+  return sql`AND p.region = ${region}`;
+}
+
+export function facetCondition<F extends FeedFacet>(facet: F, key: FeedFacetKey<F> | null | undefined) {
+  const option = feedFacet(facet, key);
+  if (!option) return sql``;
+  const tags = [option.tag, ...("also" in option ? option.also : [])];
+  const legacy = LEGACY_FEED_TERMS[option.key];
+  if (!legacy) return sql`AND p.tags && ${tags}::text[]`;
+  return sql`AND (p.tags && ${tags}::text[] OR p.title ~* ${legacy} OR
+    (NOT p.suppress_original AND p.original_title ~* ${legacy}))`;
 }
 
 function mediaView(m: Record<string, any>, mode: "card" | "thumb" | "full" = "thumb", responsive = false): MediaView | null {
@@ -248,9 +286,9 @@ export function eventPageCondition(now: Date) {
 export function toItemSummary(row: ItemRow): ItemSummary {
   return {
     id: row.id,
-    title: row.title,
+    title: formatPowerCapacity(row.title),
     originalTitle: row.original_title,
-    summary: row.summary,
+    summary: row.summary ? formatPowerCapacity(row.summary) : null,
     reason: row.selected ? row.reason : null,
     source: { id: row.source_id, name: publicSourceName(row.source_name) },
     links: { original: row.url },
@@ -258,6 +296,7 @@ export function toItemSummary(row: ItemRow): ItemSummary {
     discoveredAt: row.discovered_at.toISOString(),
     timelineAt: row.timeline_at.toISOString(),
     category: (row.category as CategoryKey | null) ?? null,
+    country: normalizeCountry(row.country), region: isPublicationRegion(row.region) ? row.region : null,
     tags: displayTags(row.tags),
     score: row.score === null ? null : Math.round(Number(row.score)),
     selected: row.selected,
@@ -270,10 +309,16 @@ export function toItemSummary(row: ItemRow): ItemSummary {
 export function toFeedItemSummary(row: ItemRow): FeedItemSummary {
   const item = toItemSummary(row);
   const x = showsPost(row) ? xView(row, true) : null;
+  const reason = item.selected ? professionalComment({ title: item.title, summary: item.summary, reason: item.reason }) : null;
   return {
-    id: item.id, title: item.title, summary: item.summary ?? (x?.text || null), reason: item.reason,
+    id: item.id, title: item.title, summary: item.summary ?? (x?.text ? formatPowerCapacity(x.text) : null), reason,
     source: item.source, publishedAt: item.publishedAt, timelineAt: item.timelineAt,
-    category: item.category, tags: item.tags, score: item.score, selected: item.selected, channel: item.channel,
+    category: item.category, country: item.country, region: item.region, tags: item.tags, score: item.score, selected: item.selected, channel: item.channel,
+    cardTagKeys: pickCardTagKeys({
+      title: row.title, originalTitle: row.suppress_original ? null : row.original_title, summary: row.summary,
+      category: row.category, region: row.region, tags: row.tags,
+    }),
+    project: parseProjectLead(row.project), coverageKey: row.coverage_key ?? null,
     x: x ? {
       authorName: x.authorName, handle: x.handle, avatarUrl: x.avatarUrl,
       ...(x.avatarSrcSet ? { avatarSrcSet: x.avatarSrcSet } : {}), media: x.media, article: x.article,

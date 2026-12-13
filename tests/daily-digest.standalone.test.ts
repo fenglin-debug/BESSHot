@@ -15,7 +15,7 @@ import { fakeApi, FIXTURE_AT, itemDetail, startWebServer } from "../apps/web/tes
 
 function citation(overrides: Partial<ReportCitation> & { title: string }): ReportCitation {
   return {
-    itemId: overrides.itemId ?? null,
+    region: "欧洲", itemId: overrides.itemId ?? null,
     title: overrides.title,
     summary: overrides.summary ?? null,
     sourceName: overrides.sourceName ?? "ESS News",
@@ -134,7 +134,7 @@ test("daily digest safety valve defaults off and rejects non-today or pre-editio
   }
 });
 
-test("SSR renders honest homepage value proposition, inline side-by-side QR report footer + brief button, and item inline QR card", async (t) => {
+test("SSR renders honest homepage value proposition, click-to-subscribe report footer + brief button, and item subscription strip", async (t) => {
   const daily = sampleDaily();
   const quiet = sampleDaily({ key: "2026-12-07", issueNumber: 76, leadItemId: null, lead: { title: "今日安静，无大事发生", leadParagraph: "过去 24 小时无新增大事。" }, highlights: [], sections: [], flashes: [], metrics: { totalEvents: 0 } });
   const navIndex = [{ key: "2026-12-08", issueNumber: 77, title: daily.lead!.title }, { key: "2026-12-07", issueNumber: 76, title: quiet.lead!.title }];
@@ -165,32 +165,31 @@ test("SSR renders honest homepage value proposition, inline side-by-side QR repo
   assert.ok(!homeHtml.includes("30+ 官方一手源"), "must not fabricate inflated source claims");
   assert.ok(!/钒液流|寰泰/.test(homeHtml), "must remain strictly industry-neutral");
 
-  // 2. Daily report footer (latest & detail): inline WeCom + WeChat MP QR cards + copy-brief button (no modal button)
+  // 2. Latest and historical daily editions defer all QR images until explicit subscription.
   for (const path of ["/daily", "/daily/2026-12-08"]) {
     const html = await (await fetch(`${web.origin}${path}`)).text();
     const $ = cheerio.load(html);
     const footerButtons = $("article footer button").toArray().map((el) => $(el).text().trim());
-    assert.deepEqual(footerButtons, ["复制群简报"], `${path} should keep only copy-brief button alongside inline QR cards`);
-    const footerText = $("article footer").text();
-    assert.ok(footerText.includes("储能精选群") && footerText.includes("风林手记"), `${path} renders WeCom and WeChat MP QR cards inline`);
-    assert.equal($("article footer figure").length, 2, `${path} renders both QR figures side-by-side`);
+    assert.deepEqual(footerButtons, ["复制群简报", "订阅每日 08:00 日报"]);
+    assert.ok($("article footer").text().includes("每天 08:00 同步纯文字储能晨报"));
+    assert.equal($("article footer figure").length, 0);
+    assert.equal($('article footer img').length, 0);
     assert.ok(!/钒液流|寰泰/.test(html), `${path} stays industry-neutral`);
   }
 
-  // Quiet day omits copy-brief button while keeping inline side-by-side QR cards
+  // Quiet day keeps subscription without a copy-brief action.
   const quietHtml = await (await fetch(`${web.origin}/daily/2026-12-07`)).text();
   const $quiet = cheerio.load(quietHtml);
-  assert.deepEqual($quiet("article footer button").toArray().map((el) => $quiet(el).text().trim()), []);
-  assert.equal($quiet("article footer figure").length, 2);
+  assert.deepEqual($quiet("article footer button").toArray().map((el) => $quiet(el).text().trim()), ["订阅每日 08:00 日报"]);
+  assert.equal($quiet("article footer figure").length, 0);
 
-  // 3. Article detail page: inline side-by-side QR cards (no click-to-open modal button) + daily link
+  // 3. Item details offer the subscription trigger and link, not inline QR figures.
   const itemHtml = await (await fetch(`${web.origin}/items/summary-item`)).text();
   const $item = cheerio.load(itemHtml);
-  const asideButtons = $item("article aside button").toArray().map((el) => $item(el).text().trim());
-  assert.deepEqual(asideButtons, []);
-  const asideText = $item("article aside").text();
-  assert.ok(asideText.includes("储能精选群") && asideText.includes("风林手记"), "item footer renders WeCom and WeChat MP QR cards inline");
-  assert.equal($item("article aside figure").length, 2, "item footer renders both QR figures side-by-side");
-  assert.equal($item("article aside a[href='/daily']").text().trim(), "今日日报");
+  const asideButtons = $item("article [role=region][aria-label=日报订阅] button").toArray().map((el) => $item(el).text().trim());
+  assert.deepEqual(asideButtons, ["订阅每日 08:00 日报"]);
+  assert.ok($item("article [role=region][aria-label=日报订阅]").text().includes("每天 08:00 同步纯文字储能晨报"));
+  assert.equal($item("article [role=region][aria-label=日报订阅] figure").length, 0);
+  assert.equal($item("article [role=region][aria-label=日报订阅] a[href='/daily']").text().trim(), "先读今日日报");
   assert.ok(!/钒液流|寰泰/.test(itemHtml), "item page stays industry-neutral");
 });

@@ -1,13 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
-import type { SiteContact } from "@aihot/contracts/site";
 import { IntentLink } from "../ui/IntentLink";
 import { useContainedScroll } from "../ui/Page";
-import { ABOUT, SITE } from "@aihot/site";
+import { ABOUT, EDITION_TIMES, SITE } from "@aihot/site";
 import { RingMark, Wordmark } from "@aihot/site/brand/Logo.tsx";
 import { useHydrated } from "../../lib/hydration";
 import { getReadIds, setChangelogSeen, useChangelogSeen } from "../../lib/local-state";
-import { reportClick } from "../../lib/clicks";
+import { SubscribeDialog } from "../../features/contact/ContactSheet";
 import { activeSidebarItem, rail, railIsActive, sidebar, type NavItem } from "./nav";
 import { useScreen } from "./screens";
 import { MoreMenu } from "./MoreMenu";
@@ -16,102 +15,19 @@ import { IconGithub } from "../icons";
 import { Link } from "../../lib/link";
 import { pagePath, useLocale, useT } from "../../lib/i18n";
 
-/** Matches the wide desktop sidebar breakpoint in app.css (--breakpoint-wide: 941px). */
-const WIDE_SIDEBAR_MEDIA = "(min-width: 941px)";
-
-let cachedSidebarContact: SiteContact | null | undefined;
-let inflightSidebarContact: Promise<SiteContact | null> | null = null;
-let reportedSidebarWecomQr: string | null = null;
-
-function fetchSidebarContact(): Promise<SiteContact | null> {
-  if (cachedSidebarContact !== undefined) return Promise.resolve(cachedSidebarContact);
-  inflightSidebarContact ??= fetch("/api/site/contact")
-    .then((res) => (res.ok ? (res.json() as Promise<SiteContact>) : null))
-    .then((data) => {
-      if (data) cachedSidebarContact = data;
-      return data;
-    })
-    .catch(() => null)
-    .finally(() => { inflightSidebarContact = null; });
-  return inflightSidebarContact;
-}
-
-/**
- * Compact, always-visible WeCom group QR card in the desktop wide sidebar's spare vertical space.
- * Gated on the wide viewport media query after hydration so SSR and mobile/narrow screens never pay for
- * an extra /api/site/contact request or fire hidden QR view events.
- */
-function SidebarWecomCard() {
+function SidebarDigest() {
   const locale = useLocale();
   const t = useT();
-  const hydrated = useHydrated();
-  const feishu = ABOUT.maker?.feishu ?? null;
-  const enabled = hydrated && locale === "zh" && Boolean(feishu);
-  const [wide, setWide] = useState(false);
-  const [qrSrc, setQrSrc] = useState<string | null>(() => cachedSidebarContact?.feishuQr ?? null);
-  const [failed, setFailed] = useState(false);
-  const imgRef = useRef<HTMLImageElement | null>(null);
-
-  useEffect(() => {
-    if (!enabled || typeof window.matchMedia !== "function") {
-      setWide(false);
-      return;
-    }
-    const mql = window.matchMedia(WIDE_SIDEBAR_MEDIA);
-    setWide(mql.matches);
-    const onChange = (event: MediaQueryListEvent) => setWide(event.matches);
-    mql.addEventListener("change", onChange);
-    return () => mql.removeEventListener("change", onChange);
-  }, [enabled]);
-
-  useEffect(() => {
-    if (!enabled || !wide) return;
-    if (cachedSidebarContact !== undefined) {
-      setQrSrc(cachedSidebarContact?.feishuQr ?? null);
-      return;
-    }
-    let alive = true;
-    void fetchSidebarContact().then((data) => {
-      if (!alive) return;
-      setQrSrc(data?.feishuQr ?? null);
-    });
-    return () => { alive = false; };
-  }, [enabled, wide]);
-
-  const markViewed = useCallback((src: string) => {
-    if (reportedSidebarWecomQr === src) return;
-    reportedSidebarWecomQr = src;
-    reportClick("cta:qr-wecom-view");
-  }, []);
-
-  useEffect(() => {
-    if (!enabled || !wide || !qrSrc || failed) return;
-    const img = imgRef.current;
-    if (img && img.complete && img.naturalWidth > 0) markViewed(qrSrc);
-  }, [enabled, wide, qrSrc, failed, markViewed]);
-
-  if (!enabled || !wide || !feishu || !qrSrc || failed) return null;
-
+  const [open, setOpen] = useState(false);
+  if (locale !== "zh" || !ABOUT.maker?.feishu) return null;
+  const title = t("订阅每日 " + EDITION_TIMES.daily + " 日报", "Subscribe to the " + EDITION_TIMES.daily + " daily briefing");
   return (
-    <div className="pt-4">
-      <figure className="card mx-1 flex flex-col items-center px-2.5 py-2.5 text-center">
-        <div className="rounded-control border border-line-soft bg-white p-1.5">
-          <img
-            ref={imgRef}
-            src={qrSrc}
-            alt={t(`${feishu.kind} ${feishu.title}二维码`, `${feishu.title} QR code`)}
-            width={104}
-            height={104}
-            onLoad={() => markViewed(qrSrc)}
-            onError={() => setFailed(true)}
-            className="block size-[104px] object-contain"
-          />
-        </div>
-        <figcaption className="mt-2 max-w-full min-w-0">
-          <div className="truncate text-ui-caption font-semibold leading-[1.3] text-ink">{feishu.title}</div>
-          <p className="mt-0.5 text-ui-caption-sm leading-[1.35] text-ink-4">{t("扫码进群看每日精选", "Scan for daily picks")}</p>
-        </figcaption>
-      </figure>
+    <div className="mx-1 pt-3">
+      <button type="button" onClick={() => setOpen(true)}
+        className="min-h-9 w-full rounded-control border border-line px-2 text-ui-caption-lg font-medium text-ink-3 hover:border-accent/40 hover:text-accent touch:min-h-11">
+        {title}
+      </button>
+      <SubscribeDialog open={open} onClose={() => setOpen(false)} />
     </div>
   );
 }
@@ -209,7 +125,7 @@ export function Sidebar({ changelogVersion }: { changelogVersion: string | null 
   return (
     <>
       <Rail dot={dot} />
-      <aside ref={columnRef} className={`scrollbar-thin sticky top-0 z-30 hidden h-dvh w-[180px] shrink-0 flex-col border-r border-line bg-sidebar px-3 pb-[max(14px,env(safe-area-inset-bottom))] pt-6 wide:flex short:overflow-y-auto ${columnOverscroll}`}>
+      <aside ref={columnRef} className={`scrollbar-thin sticky top-0 z-30 hidden h-dvh w-[210px] shrink-0 flex-col border-r border-line bg-sidebar px-3 pb-[max(14px,env(safe-area-inset-bottom))] pt-6 wide:flex short:overflow-y-auto ${columnOverscroll}`}>
         <Link to="/" className="mb-4 flex h-[50px] shrink-0 items-center px-1 text-ink" aria-label={t(`${SITE.name} 首页`, `${SITE.name} home`)}>
           <Wordmark size={26} />
         </Link>
@@ -234,9 +150,8 @@ export function Sidebar({ changelogVersion }: { changelogVersion: string | null 
               );
             })}
           </nav>
-          {/* Stable wrapper stays observed by useContainedScroll as the QR card loads asynchronously. */}
           <div className="mt-auto shrink-0">
-            <SidebarWecomCard />
+            <SidebarDigest />
           </div>
         </div>
         <div className="mt-2 space-y-2.5 px-1 pt-1">

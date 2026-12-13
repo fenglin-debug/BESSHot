@@ -1,10 +1,8 @@
-// Public API v1 (long-term). Field shapes follow the OpenAPI document at /openapi-v1.json (the paths stay
-// /api/v1); each operation's query parameters and Cache-Control are listed in V1_OPERATIONS.
+// Public JSON API v1. Query parameters and Cache-Control are listed in V1_OPERATIONS.
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { PUBLIC_API_CATEGORY_KEYS, type PublicApiCategoryKey } from "@aihot/contracts/taxonomy";
 import { ENGLISH } from "@aihot/contracts/english";
 import type { Locale } from "@aihot/contracts/i18n";
-import { config } from "@aihot/backend/config";
 import { InvalidCursorError } from "@aihot/backend/lib/cursor";
 import { SearchBusyError } from "@aihot/backend/publication/pool";
 import { selectedChanges, selectedSnapshot, SnapshotRequiredError, v1Items } from "@aihot/backend/publication/v1";
@@ -238,10 +236,10 @@ export function registerV1Fallbacks(app: FastifyInstance) {
       status: 404,
       code: "not_found",
       title: "Not found",
-      detail: `No public API v1 operation exists at ${path}. Recent items are at /api/v1/items; every operation is listed at ${config.siteUrl}/openapi-v1.json`,
+      detail: `No public API v1 operation exists at ${path}. Recent items are at /api/v1/items`,
     });
   };
-  for (const url of ["/api/v1", "/api/v1/*", "/openapi-v1.json"]) readOnlyMethods(app, url);
+  for (const url of ["/api/v1", "/api/v1/*"]) readOnlyMethods(app, url);
   app.get("/api/v1", notFound);
   app.get("/api/v1/*", notFound);
 }

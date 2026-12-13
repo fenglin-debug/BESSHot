@@ -38,7 +38,7 @@ export default function PosterSheet({ id, title, open, onClose }: { id: string; 
   async function share() {
     try {
       const blob = await (await fetch(src)).blob();
-      await navigator.share({ files: [new File([blob], `${SITE.mcpPrefix}-${id}.png`, { type: "image/png" })], title });
+      await navigator.share({ files: [new File([blob], `${SITE.filePrefix}-${id}.png`, { type: "image/png" })], title });
     } catch {
       // cancelled or unsupported: saving stays available
     }
@@ -69,7 +69,7 @@ export default function PosterSheet({ id, title, open, onClose }: { id: string; 
             {!wechat && (
               <a
                 href={ready ? src : undefined}
-                download={`${SITE.mcpPrefix}-${id}.png`}
+                download={`${SITE.filePrefix}-${id}.png`}
                 aria-disabled={ready ? undefined : true}
                 className="press inline-flex h-11 flex-1 items-center justify-center gap-1.5 rounded-full bg-accent text-ui-body-sm font-medium text-accent-contrast hover:bg-accent-ink aria-disabled:pointer-events-none aria-disabled:opacity-40 lg:h-10 touch:h-11 sm:text-ui-label-lg"
               >

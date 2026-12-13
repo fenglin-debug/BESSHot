@@ -12,7 +12,6 @@ import { upsertMaterial } from '@aihot/backend/content/materials';
 import { publishArticle } from '@aihot/backend/publication/publish';
 import { feedIssues, loadReport, v1Dailies, v1Daily, v1Period, v1Periods } from '@aihot/backend/publication/reports';
 import { reportFeed } from '@aihot/backend/publication/feeds';
-import { llmsTxt } from '@aihot/backend/publication/llms';
 import { quotedTweetId, quotedTweetIdSql } from '@aihot/backend/content/posts';
 import { publicSourceName, publicSourceNameSql } from '@aihot/backend/publication/rules';
 import { stopBoss } from '@aihot/backend/jobs/queue';
@@ -54,7 +53,6 @@ async function dailyOutlets(key: string) {
     v1: (await v1Daily(key))!.report,
     index: (await v1Dailies(50)).items.find((r) => r.date === key)!,
     feed: (await feedIssues('daily', 30)).find((r) => r.key === key)!,
-    agent: (await app.inject({ method: 'GET', url: `/api/v1/agent/daily/${key}` })).body,
   };
 }
 
@@ -77,7 +75,6 @@ test('withdrawing a named lead preserves the replacement headline and its own fr
   for (const [name, lead] of Object.entries({ site: outlets.site!.lead, v1: outlets.v1.lead, index: { title: outlets.index.leadTitle, leadParagraph: outlets.index.leadParagraph }, feed: { title: outlets.feed.headline, leadParagraph: outlets.feed.leadParagraph } })) {
     assert.deepEqual(lead, { title: replacement.title, leadParagraph: replacement.summary }, name);
   }
-  assert.ok(outlets.agent.includes(replacement.summary));
   assert.ok((await reportFeed('daily')).includes(replacement.summary));
 });
 
@@ -94,7 +91,6 @@ test('a historical written daily lead follows withdrawal of the citation it desc
   for (const [name, lead] of Object.entries({ site: outlets.site!.lead, v1: outlets.v1.lead, index: { title: outlets.index.leadTitle, leadParagraph: outlets.index.leadParagraph }, feed: { title: outlets.feed.headline, leadParagraph: outlets.feed.leadParagraph } })) {
     assert.deepEqual(lead, { title: replacement.title, leadParagraph: replacement.summary }, name);
   }
-  assert.ok(!outlets.agent.includes(removed.title));
 });
 
 test('daily, weekly and monthly citations share the public list release boundary', async (t) => {
@@ -112,9 +108,6 @@ test('daily, weekly and monthly citations share the public list release boundary
       assert.ok(!JSON.stringify(detail).includes(pending.title), 'v1 omits unreleased citations and replaces the headline');
       const feed = (await feedIssues(kind, 30)).find((r) => r.key === key)!;
       assert.ok(!JSON.stringify(feed).includes(pending.title), 'RSS omits unreleased citations and replaces the headline');
-      const agent = await app.inject({ method: 'GET', url: `/api/v1/agent/${kind}/${key}` });
-      assert.equal(agent.statusCode, 200);
-      assert.ok(!agent.body.includes(pending.title), 'Agent follows the same scope');
     });
   }
 });
@@ -133,10 +126,18 @@ test('a daily citation without a frozen summary, and a flash with an earlier fro
   assert.equal(v1.flashes[0]!.publishedAt, site.flashes[0]!.publishedAt);
 });
 
-test('discovery counts exactly the publicly indexed topics it lists', () => {
-  const text = llmsTxt({ hasDailies: false, hasWeekly: false, hasMonthly: false, topics: [{ slug: 'sample', name: 'Example', definition: 'Example topic' }], tools: [],
-    modules: { api: [], pace: [], pages: [], topics: [], access: [], guideClients: [], ways: [] } });
-  assert.match(text, /（1 个主题，下一节逐个列出）/);
+test('a revised citation cannot change the subject, amount or duration of the frozen report text', async () => {
+  const entry = await citation('园区更新原文');
+  const key = '2096-01-05';
+  await issue('daily', key, { sections: [{ label: 'News', items: [{ ...entry, title: '某园区1GW光伏配储', summary: '储能1GW，放电8小时' }] }] });
+  await sql`UPDATE analyses SET output = ${sql.json({ fact: { evidence: '光伏950 MW，开展8.4小时火灾测试' } })}
+    WHERE article_id = ${entry.itemId}`;
+  const site = (await loadReport('daily', key))!.sections[0]!.items[0]!;
+  const v1 = (await v1Daily(key))!.report.sections[0]!.items[0]!;
+  for (const copy of [site, v1]) {
+    assert.equal(copy.title, '某园区1 GW光伏配储');
+    assert.equal(copy.summary, '储能1 GW，放电8小时');
+  }
 });
 
 // A saved overview/section introduction can still repeat the withdrawn citation after the list and
@@ -168,8 +169,6 @@ for (const kind of ['weekly', 'monthly'] as const) {
       assert.equal(v1.sections[0]!.summary, null);
       assert.equal(site.sections[1]!.summary, 'Intact introduction');
       assert.equal(v1.sections[1]!.summary, 'Intact introduction');
-      const agent = await app.inject({ method: 'GET', url: `/api/v1/agent/${kind}/${key}` });
-      assert.ok(!agent.body.includes(removed.title), 'Agent never repeats unavailable evidence through its prose');
     });
   }
 }
@@ -334,10 +333,6 @@ test('publicSourceNameSql and quotedTweetIdSql match JS, report routes validate 
     assert.equal(res.statusCode, 404, `${bad} → ${res.statusCode} ${res.body}`);
   }
 
-  const openapi = await app.inject({ method: 'GET', url: '/openapi-v1.json', headers: { 'if-none-match': '"other,*,tag"' } });
-  assert.equal(openapi.statusCode, 200, 'quoted ETag containing comma and * must not trigger 304');
-  const openapi304 = await app.inject({ method: 'GET', url: '/openapi-v1.json', headers: { 'if-none-match': String(openapi.headers.etag) } });
-  assert.equal(openapi304.statusCode, 304);
 
   const pool = await app.inject({ method: 'GET', url: '/api/site/pool?page=1.5' });
   assert.equal(pool.statusCode, 200, pool.body);

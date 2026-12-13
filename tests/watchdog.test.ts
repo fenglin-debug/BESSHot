@@ -4,7 +4,7 @@ import { stub, tag } from "./setup.ts";
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
 import { closeDb, sql } from "@aihot/backend/db";
-import { checkWorkerHeartbeat } from "@aihot/backend/operations/watch";
+import { checkWorkerHeartbeat, WATCH_RETRY_MS } from "@aihot/backend/operations/watch";
 import { sendAlert } from "@aihot/backend/notify/feishu";
 
 const T = tag();
@@ -95,28 +95,53 @@ test("one alert when the worker stops, none while it stays stopped, one recovery
 });
 
 test("a failed send is tried again at the next check", async () => {
+  const now = Date.now();
   await heartbeat(true);
   failing = true;
-  await assert.rejects(checkWorkerHeartbeat(), /synthetic send failure/);
+  await assert.rejects(checkWorkerHeartbeat(now), /synthetic send failure/);
   failing = false;
-  await checkWorkerHeartbeat();
-  await checkWorkerHeartbeat();
+  await checkWorkerHeartbeat(now + WATCH_RETRY_MS - 1);
+  await checkWorkerHeartbeat(now + WATCH_RETRY_MS);
   assert.equal(attempts.length, 2, "the failed alert goes out at the next check, and only then");
   assert.ok(attempts.every((text) => text.includes("后台处理服务停了")));
 });
 
 test("with an alert webhook, alerts go to the group bot alone and need no message app", async () => {
+  const now = Date.now();
   process.env.FEISHU_ALERT_WEBHOOK_URL = `https://open.feishu.cn/open-apis/bot/v2/hook/test-${T}`;
   delete process.env.FEISHU_APP_ID;
   delete process.env.FEISHU_APP_SECRET;
   await heartbeat(true);
   failing = true;
-  await assert.rejects(checkWorkerHeartbeat(), /synthetic webhook failure/);
+  await assert.rejects(checkWorkerHeartbeat(now), /synthetic webhook failure/);
   failing = false;
-  await checkWorkerHeartbeat();
+  await checkWorkerHeartbeat(now + WATCH_RETRY_MS);
   assert.equal(attempts.length, 0, "nothing goes through the message app");
   assert.equal(hooked.length, 2, "a refused webhook send is tried again at the next check");
   assert.ok(hooked.every((text) => text.includes("后台处理服务停了")));
+});
+
+test("an older watchdog attempt cannot acknowledge a newer worker outage", async () => {
+  const now = Date.now();
+  await heartbeat(true);
+  let enter!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  let finish!: (status: "sent") => void;
+  const held = new Promise<"sent">(resolve => { finish = resolve; });
+  const old = checkWorkerHeartbeat(now, async () => { enter(); return held; });
+  await entered;
+  try {
+    await heartbeat(false);
+    await checkWorkerHeartbeat(now + 1_000, async () => "sent");
+    await heartbeat(true);
+    await checkWorkerHeartbeat(now + 2_000, async () => "disabled");
+  } finally {
+    finish("sent");
+    await old;
+  }
+  const [row] = await sql`SELECT value FROM settings WHERE key='watchdog.worker'`;
+  assert.equal(row!.value.state, "down");
+  assert.equal(row!.value.notified, false);
 });
 
 test("the alert webhook keeps within the custom bot's limits: 20 KB a request, 100 requests a minute", async () => {

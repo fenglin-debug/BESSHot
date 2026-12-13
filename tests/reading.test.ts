@@ -139,15 +139,15 @@ test("site API validates region parameter and filters timeline and pool consiste
     assert.equal(res.json().code, "invalid_request", bad);
   }
 
-  const tl = await app.inject({ method: "GET", url: `/api/site/timeline?tag=${encodeURIComponent(regTag)}&region=europe` });
+  const tl = await app.inject({ method: "GET", url: `/api/site/timeline?tag=${encodeURIComponent(regTag)}&region=%E6%AC%A7%E6%B4%B2` });
   assert.equal(tl.statusCode, 200);
   const tlBody = tl.json();
-  assert.equal(tlBody.filters.region, "europe");
+  assert.equal(tlBody.filters.region, "欧洲");
   assert.equal(tlBody.hot, null);
   assert.deepEqual(tlBody.cards.map((c: { item: { id: string } }) => c.item.id), [ukTender]);
 
-  const pool = await app.inject({ method: "GET", url: `/api/site/pool?tag=${encodeURIComponent(regTag)}&category=tenders&region=europe` });
+  const pool = await app.inject({ method: "GET", url: `/api/site/pool?tag=${encodeURIComponent(regTag)}&category=tenders&region=%E6%AC%A7%E6%B4%B2` });
   assert.equal(pool.statusCode, 200);
-  assert.equal(pool.json().filters.region, "europe");
+  assert.equal(pool.json().filters.region, "欧洲");
   assert.deepEqual(pool.json().items.map((i: { id: string }) => i.id), [ukTender]);
 });

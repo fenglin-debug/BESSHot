@@ -1,9 +1,10 @@
+import { regionFilterLabel } from "@aihot/contracts/taxonomy";
 import type { HotStripEntry } from "@aihot/contracts/site";
 import { IconArrowRight, IconMinus, IconTrendDown, IconTrendUp } from "../../components/icons";
 import { hotInNav } from "../../components/shell/nav";
 import { Faces } from "../hot/Faces";
 import { Link } from "../../lib/link";
-import { useT } from "../../lib/i18n";
+import { useLocale, useT } from "../../lib/i18n";
 
 // As on the original list: the top three in the ranking colours at the heaviest weight.
 const RANK_COLOR = ["text-ui-body font-black text-rank-1", "text-ui-body font-black text-rank-2", "text-ui-body font-black text-rank-3"];
@@ -30,6 +31,7 @@ function TrendMark({ trend }: { trend: HotStripEntry["trend"] }) {
  */
 export function HotTopics({ entries }: { entries: HotStripEntry[] }) {
   const t = useT();
+  const locale = useLocale();
   if (entries.length === 0) return null;
   return (
     <section
@@ -55,7 +57,12 @@ export function HotTopics({ entries }: { entries: HotStripEntry[] }) {
               className="group -mx-2 grid min-h-11 sm:min-h-0 touch:min-h-11 grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-tile px-2 py-1.5 transition-colors hover:bg-bg-sunk/70 active:bg-bg-sunk sm:grid-cols-[20px_minmax(0,1fr)_120px_28px] sm:gap-x-4 sm:py-2 dark:hover:bg-bg-muted/40"
             >
               <span className={`num text-center leading-none ${RANK_COLOR[i] ?? "text-ui-body-sm font-bold text-rank-rest"}`}>{e.rank}</span>
-              <span className="line-clamp-1 min-w-0 text-ui-body-sm-plus font-semibold leading-[1.5] text-ink transition-colors group-hover:text-accent lg:text-ui-body-sm">{e.title}</span>
+              <span className="flex min-w-0 items-center gap-1.5">
+                {(e.regions ?? []).slice(0, 1).map((region) => (
+                  <span key={region} className="shrink-0 rounded-mark bg-well px-1.5 text-ui-caption-sm font-medium text-ink-3">{regionFilterLabel(region, locale)}</span>
+                ))}
+                <span className="truncate text-ui-body-sm-plus font-semibold leading-[1.5] text-ink transition-colors group-hover:text-accent lg:text-ui-body-sm">{e.title}</span>
+              </span>
               <span className="hidden justify-end sm:flex">
                 <Faces participants={e.participants} total={e.participantCount} size={20} interactive={false} />
               </span>

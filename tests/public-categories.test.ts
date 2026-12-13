@@ -11,8 +11,6 @@ import { itemFeed } from "@aihot/backend/publication/feeds";
 import { loadTimeline } from "@aihot/backend/publication/timeline";
 import { v1Items } from "@aihot/backend/publication/v1";
 import { CATEGORY_KEYS, PUBLIC_API_CATEGORY_KEYS, toPublicApiCategory } from "@aihot/contracts/taxonomy";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { MCP_TOOL_NAMES } from "@aihot/contracts/mcp";
 import { buildApp } from "../apps/api/src/app.ts";
 
 const T = tag();
@@ -21,7 +19,6 @@ const now = new Date();
 const at = new Date(now.getTime() - 3600_000);
 const title = (category: string) => `${T} ${category}`;
 const app = await buildApp();
-const client = new Client({ name: 'category-check', version: '1.0.0' });
 
 before(async () => {
   await sql`INSERT INTO sources (id, name, kind, tier) VALUES (${SOURCE}, 'Category fixture', 'rss', 'T1')`;
@@ -34,10 +31,8 @@ before(async () => {
       VALUES (${id}, ${title(category)}, ${SOURCE}, 'news', ${`https://example.org/${id}`}, ${at}, ${at}, ${at}, ${at},
         true, true, ${at}, 'public', ${[T]}, ${category}, ${title(category)})`;
   }
-  const address = await app.listen({ host: '127.0.0.1', port: 0 });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${address}/api/mcp`)));
 });
-after(async () => { await client.close(); await app.close(); await closeDb(); });
+after(async () => { await app.close(); await closeDb(); });
 
 const ours = (titles: string[]) => titles.filter((t) => t.startsWith(`${T} `)).sort();
 
@@ -58,37 +53,13 @@ test("the website filters by each of its own categories", async () => {
   }
 });
 
-test("HTTP, Agent, MCP and discovery agree on the public categories and returned items", async () => {
-  const spec = (await app.inject('/openapi-v1.json')).json();
-  for (const path of ['/api/v1/items', '/api/v1/agent/latest', '/api/v1/agent/search']) {
-    const parameter = spec.paths[path].get.parameters.find((p: { name?: string }) => p.name === 'category');
-    assert.deepEqual(parameter.schema.examples ?? parameter.schema.enum, [...PUBLIC_API_CATEGORY_KEYS], path);
-  }
-  const tools = await client.listTools();
-  for (const name of [MCP_TOOL_NAMES.latest, MCP_TOOL_NAMES.search]) {
-    const schema = tools.tools.find((tool) => tool.name === name)?.inputSchema.properties?.category as { enum: string[] };
-    assert.deepEqual(schema.enum, [...PUBLIC_API_CATEGORY_KEYS], name);
-  }
+test("HTTP category filtering matches the public category enumeration", async () => {
   for (const key of PUBLIC_API_CATEGORY_KEYS) {
-    const want = CATEGORY_KEYS.filter((k) => toPublicApiCategory(k) === key).map(title).sort();
-    for (const mode of ['all', 'selected']) {
+    const want = CATEGORY_KEYS.filter(k => toPublicApiCategory(k) === key).map(title).sort();
+    for (const mode of ["all", "selected"]) {
       const response = await app.inject(`/api/v1/items?mode=${mode}&category=${key}`);
       assert.equal(response.statusCode, 200);
       assert.deepEqual(ours(response.json().items.map((item: { title: string }) => item.title)), want);
-      assert.ok(response.json().items.every((item: { category: string }) => item.category === key));
-    }
-    for (const path of [`/api/v1/agent/latest?category=${key}`, `/api/v1/agent/search?q=${T}&category=${key}`]) {
-      const response = await app.inject(path);
-      assert.equal(response.statusCode, 200, path);
-      for (const item of want) assert.ok(response.body.includes(item), path);
-      for (const other of CATEGORY_KEYS.filter((k) => toPublicApiCategory(k) !== key)) assert.ok(!response.body.includes(title(other)), path);
-    }
-    for (const name of [MCP_TOOL_NAMES.latest, MCP_TOOL_NAMES.search]) {
-      const result = await client.callTool({ name, arguments: { category: key, ...(name === MCP_TOOL_NAMES.search ? { q: T } : {}) } });
-      assert.notEqual(result.isError, true);
-      const items = (result.structuredContent as { items: { title: string; category: string }[] }).items;
-      assert.deepEqual(ours(items.map((item) => item.title)), want);
-      assert.ok(items.every((item) => item.category === key));
     }
   }
 });

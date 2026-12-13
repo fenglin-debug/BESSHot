@@ -12,7 +12,7 @@ node scripts/init-env.ts --llm-key <你的模型 API Key>
 
 `init-env.ts` 会生成 `.env`，填好随机密钥和管理员密码，并把密码打印一次。机器上没有 Node 的话，把 `.env.example` 复制成 `.env`，自己填 `ADMIN_PASSWORD`（至少 12 位）、`SESSION_SECRET`、`IMG_PROXY_SIGN_SECRET`、`POSTGRES_PASSWORD`（各用 `openssl rand -hex 32` 生成）和 `LLM_API_KEY`。
 
-启动前检查 `.env` 的 `SITE_URL`：本机试用保留 `http://localhost:3000`；部署到服务器时改成读者实际访问的地址（使用域名和 HTTPS 时见下方「配域名和 HTTPS」）。RSS、分享链接、站点地图和 Agent Markdown 中的绝对链接都使用这个值，不会随浏览器访问的地址自动改变。
+启动前检查 `.env` 的 `SITE_URL`：本机试用保留 `http://localhost:3000`；部署到服务器时改成读者实际访问的地址（使用域名和 HTTPS 时见下方「配域名和 HTTPS」）。RSS、分享链接和站点地图 中的绝对链接都使用这个值，不会随浏览器访问的地址自动改变。
 
 默认 `docker-compose.yml` 为了安全只把网页端口 `3000` 绑定在宿主机回环地址 `127.0.0.1:3000` 上，**直接从另一台电脑访问 `http://服务器地址:3000` 会连不上**：
 
@@ -39,7 +39,8 @@ docker compose up -d --build
 
 - 构建时 npm 走国内镜像：`docker compose build --build-arg NPM_REGISTRY=https://registry.npmmirror.com`，然后 `docker compose up -d`。
 - 拉取 Docker 镜像慢，先给 Docker 配置镜像加速。
-- 海外信源抓不到时，在 `.env` 里设置 `EGRESS_PROXY_URL`：抓信源和图片时走这个代理，调用模型接口不走。
+- 海外信源抓不到时，先看 Worker 的抓取记录。若多个域名同时报 `Blocked private address`，在 Worker 容器里确认这些域名的解析结果。`198.18.0.0/15` 等保留地址会被拒绝。让 Worker 使用能返回真实公网地址的解析路径，或在 `.env` 里配置现有的 `EGRESS_PROXY_URL`，保持固定解析和地址检查开启。走代理的域名通过配置的 `EGRESS_DNS_UPSTREAMS` 解析，代理连接到通过检查的地址。`.cn`、`.local` 和站点配置中的直连域名仍使用容器的系统解析。调用模型接口不走这个代理。
+- `/api/health` 检查服务存活和数据库连通。信源和队列的业务状态在后台运行页及 `ops.alerts` 记录中核对。看抓取结果的 `outcome` 和本次入库数量，正常无更新是 `unchanged`，地址、访问或解析失败各有状态，正文补全另看 `detailFailures`。最近两小时内至少三个不同主机名被地址检查拒绝，且这类失败占已检查源的多数时，告警会明确指出解析拒绝。常规大面积失败按 15% 与信源规模共同判定。直接抓取恢复后会错峰提前其他同类受阻源原定的检查，仍保留各源正常间隔。
 - 对外提供网站服务需要先完成 ICP 备案，备案号填在 `site/site.ts` 的 `icp`。
 
 ### 配域名和 HTTPS
@@ -59,19 +60,27 @@ TRUST_PROXY=true                  # 访客地址从 Caddy 或 Nginx 转来的请
 docker compose --profile https up -d --build
 ```
 
-已经有 Nginx 的话，不用 Caddy，把站点反向代理到 `http://127.0.0.1:3000`，带上 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 和 `proxy_set_header X-Forwarded-Proto $scheme;`（后台登录按它判断访问是不是 HTTPS，少了它登录 cookie 会丢掉 Secure），并在 `.env` 里设 `TRUST_PROXY=true`。`SITE_URL` 一定要写成读者实际访问的地址：生成的链接、RSS、分享图和 MCP 都用它。
+已经有 Nginx 的话，不用 Caddy，把站点反向代理到 `http://127.0.0.1:3000`，带上 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` 和 `proxy_set_header X-Forwarded-Proto $scheme;`（后台登录按它判断访问是不是 HTTPS，少了它登录 cookie 会丢掉 Secure），并在 `.env` 里设 `TRUST_PROXY=true`。`SITE_URL` 一定要写成读者实际访问的地址：生成的链接、RSS 和分享图 都用它。
 
-MCP 默认接受 `SITE_URL` 的主机以及 `localhost`、`127.0.0.1`、`[::1]`。额外主机用 `MCP_ALLOWED_HOSTS` 配置，以逗号分隔，例如 `extra.example:8443,[2001:db8::1]`。主机名不区分大小写，IPv6 必须加方括号；可带 0–65535 的十进制端口，匹配时忽略端口。包含路径、用户信息或非法端口的配置不会生效。`127.1` 等别名需要明确列入；此配置只影响 Host 校验，不扩大浏览器 Origin 许可。
 
-前面有 Nginx、CDN 这类缓存时，要遵循应用返回的缓存期限（`Cache-Control`）：公开网页、导航数据、API、RSS、条目 Markdown、报告分享图、站点地图，以及接入说明 `/api/v1/agent` 和 `/openapi-v1.json`（五分钟到期后也要重新验证），都不要另加更长的缓存期，不要在到期后离线返回旧内容，也不要在转发旧响应时重新起算它的寿命；不要让代理和 CDN 叠加缓存动态内容。框架不代管自建站的 CDN，也不替它清缓存。
+前面有 Nginx、CDN 这类缓存时，要遵循应用返回的缓存期限（`Cache-Control`）：公开网页、导航数据、API、RSS、条目 Markdown、报告分享图、站点地图，都不要另加更长的缓存期，不要在到期后离线返回旧内容，也不要在转发旧响应时重新起算它的寿命；不要让代理和 CDN 叠加缓存动态内容。框架不代管自建站的 CDN，也不替它清缓存。
 
 ### 更新
+
+**采集、发布和任务恢复（2026-12-13）**。保留原有地址检查、采集节奏和付费额度。新版本的运行页分别显示队列失败和采集业务失败。通知被禁用或失败时，故障仍记在运行记录里，只有通道确认才更新送达时间。未核实的旧 `sentAt` 仍按历史记录保留。
+
+Docker 的 `setup` 首次运行对应规则的国家、地区和事件键修复。扫描与约束验证全部成功后，在 `settings` 记完成版本。之后普通启动只检查该记录。需要人工复核或重做时，仍可直接运行 `scripts/backfill-country-region.ts` 或带 `--apply` 应用。修复遇到并发冲突会报错，下一次 `setup` 继续；已修正的记录按原逻辑跳过。该更新没有新的数据库迁移。
+
+升级前备份并停旧 Worker，避免两个版本一同处理延迟任务或推送。验证新版本的抓取结果、回执、当期报告和通知状态后再开放线上流量。回退时先排空并停止新 Worker，恢复原 API、Web、Worker 镜像与原配置，保留数据库和 pg-boss；旧 Worker 会继续按旧规则处理队列和定期扫描。恢复备份用于数据丢失场景，普通代码回退保留期间产生的文章、出刊、回执和投递记录。验证证据和发布前待处理事项见[可靠性验证](reliability-validation-2026-12-13.md)。
+
+**国家与地区投影更新（2026-12-12）**：迁移 0199、0200 新增 publications.country / publications.region。先在备份副本运行迁移，并运行 `node --env-file=.env scripts/backfill-country-region.ts` 查看分布与待更新数量，核对后在目标环境追加 `--apply`。Docker 环境请在后端容器内执行同一脚本。脚本只更新国家、地区投影和派生的地区主题标签，不调用模型、不触发通知，不改历史新闻正文；重复执行安全。旧文章没有可信国家时从原项目、标题、摘要及正文中的项目/政策证据推断；只有明确全球统计/报告才标 global，无法判定的记录保留 null 并列在审计中。迁移 0202、0203 新增明确事件 coverage_key 和 region 索引；同一回填脚本重算事件键与地理标签并同步搜索索引，不修改原始正文或人工批注。`/agent` 永久跳转首页，旧 MCP、Agent Markdown 与其说明地址不再提供服务；RSS 和公开 JSON API 保留。
+
 
 **2026 年 10 月 31 日的引擎同步**有三个数据库迁移（`0090`–`0092`），照下面的命令更新时 setup 会跑它们：信源多一列可选的类别 `selection_class`，反馈多了 `kind`（类型）和 `idea`（归入的建议）两列，都可以为空，旧数据不用改。没有必填的新环境变量。要注意的变化：
 
 - **`industry/selection.ts` 多了 `classes` 和 `browseFloor`**，见 [精选与校准](selection.md#门槛industryselectionts)；自己改过这个文件的，合并时补上这两项，不补通不过类型检查。
   - `classes`：信源类别和它的门槛下限。后台“信源”页可以给官方信源选一个类别，门槛抬到不低于类别的数，只抬不降；不选类别的信源和原来一样。
-  - `browseFloor`（默认 40）：浏览“全部动态”（网页列表，`/api/v1/items` 和 `/api/v1/agent/latest` 的 `mode=all`，MCP 最新列表的 `all`，“全部动态”RSS）只出平均分不低于它的资料，没评上分的照常出；带搜索词时仍搜全部。想和原来一样全部列出，设成 `0`。
+  - `browseFloor`（默认 40）：浏览“全部动态”（网页列表与 `/api/v1/items` 的 `mode=all`，“全部动态”RSS）只出平均分不低于它的资料，没评上分的照常出；带搜索词时仍搜全部。想和原来一样全部列出，设成 `0`。
 - **告警**：
   - 新增“大量信源抓取失败”：开着采集时，最近一次抓取失败的信源不少于 50 个、且占最近抓取过的信源 15% 以上，按“读者受影响”一级告警，多半是服务器连外网的线路或代理断了。
   - 选填的 `WEBHOOK_HUB_URL`、`WEBHOOK_HUB_KEY`（协议见 `.env.example`）：配好后（还要 `FEISHU_INTERNAL_ENABLED=true`），“读者受影响”和“今天要处理”两级的告警先交给你自己的自动处理服务，交出去 1 小时（读者受影响）或 3 小时（今天要处理）后还没恢复，或者同一个问题一天里第三次交出去，才发给你；只有你能处理的（比如模型服务拒绝调用、要核对账号或额度）照常立刻发。09:00 的系统日报被它收下就不再发给你。发给你本人的消息也先交给它的 `/tell`，没收下再走飞书。超过 30 分钟送不出去，会告警“自动处理暂时接不到任务”，这期间告警直接发给你。不配置就和原来一样。以前代码里读过、没写进文档的 `AGENT_WEBHOOK_URL`、`AGENT_WEBHOOK_KEY` 不再读取，请求格式也换了，用过的照 `.env.example` 改。
@@ -103,6 +112,12 @@ docker compose run --rm setup && docker compose up -d
 新迁移遇到长期占锁会报出文件名和等待超时，先处理占锁事务，再重跑 setup，不要跳过迁移或改写迁移账本。并发索引创建中断可能留下无效索引：核实报错中的对象后，用 `DROP INDEX CONCURRENTLY <索引名>` 清理该失败索引再重跑；有效但定义不同的同名索引须先核对差异。这些保护不改变上述 Docker 更新顺序，跨旧版本升级仍可能执行历史上的破坏性迁移。
 
 下面按时间从新到旧列出每次更新要注意的事。
+
+#### 访问统计 PV / UV 新口径（2026 年 12 月 12 日）
+
+升级会新增 `pageview_clean_days`、`pageview_visitor_days`、`pageview_recent_pages` 三张表，不删除、不重置旧 `pageview_days`。新口径从升级后首次有效上报开始，后台分开显示旧口径累计 PV 与新版今日/累计 UV、PV（累计 UV 为每日 UV 之和）。旧口径无法补算 UV，也不会自动扣除历史爬虫流量。
+
+使用现有 `SESSION_SECRET` 做独立用途的日期限定 HMAC；不要在同一天内随意轮换密钥，否则当天去重标识会变化。确保 `SITE_URL` 为真实公开访问地址、信任代理正确设置。每日例行清理会删除昨日及更早的去重标识，保留汇总计数。过滤数只包括实际到达统计接口并被处理的上报，不等于全部爬虫 HTTP 请求。隐私说明须由运营者上线前确认。
 
 #### 界面文字中英文并排（2026 年 11 月 24 日）
 
@@ -259,11 +274,13 @@ MCP 的 `subscriptions/listen` 现在立即返回 HTTP 404 和 JSON-RPC `-32601 
 
 在 `.env` 里配置 `DB_BACKUP_STORE_*`（任何 S3 兼容的对象存储），每天 04:10 自动备份到那里。生产环境默认要求异地备份（`OFFSITE_BACKUP_REQUIRED` 未设为 `false` 时，未配齐存储凭据仍会调度备份并在告警中提示 `backup.required`）。`DB_BACKUP_STORE_SECRET_ID`、`DB_BACKUP_STORE_SECRET_KEY`、`DB_BACKUP_STORE_BUCKET`、`DB_BACKUP_STORE_REGION` 四项都要填；不填 `DB_BACKUP_STORE_DOMAIN` 时按腾讯云 COS 拼地址（`<桶名>.cos.<地域>.myqcloud.com`），用其他 S3 兼容存储时，把这个存储桶的访问域名（含桶名，例如 AWS S3 的 `<桶名>.s3.<地域>.amazonaws.com`）填进 `DB_BACKUP_STORE_DOMAIN`。
 
-一次完整备份包含同一时间戳的数据库 `.dump` 和文件包 `.tar.gz`，文件名取自数据库名：Docker 里数据库叫 `aihot`，所以是 `aihot-<时间>.dump` 和 `aihot-files-<时间>.tar.gz`。文件包保留 `uploads/` 以及仍存本地的 `feedback-screenshots/`，不包含图片缓存或本地备份目录；这些目录里没有文件时只有 `.dump`。已经转发到飞书的图片只保留数据库中的外部引用，文件包不保存飞书上的图片。
+一次完整备份包含同一运行编号的数据库 `.dump` 和文件包 `.tar.gz`，文件名取自数据库名：Docker 里数据库叫 `aihot`，所以是 `aihot-<时间>-<运行ID>.dump` 和 `aihot-files-<时间>-<运行ID>.tar.gz`。当这次运行的预期对象全部上传成功后，最后会在同一前缀下写入完成标记清单 `<库名>-<时间>-<运行ID>.json`（含 `"complete": true`，以及 `dump` 和 `files` 的对象键、字节数和 `sha256` 校验值；合法的无附件完整备份也会写入该清单，其中 `files` 为 `null`）。只有孤立的 `.dump` 而没有对应的 `.json` 完成清单，说明当次附件打包或上传失败，不能当作完整备份。本地 `backups/` 目录还会维护 `<库名>-latest.json` 清单文件指向最新完整备份。文件包保留 `uploads/` 以及仍存本地的 `feedback-screenshots/`，不包含图片缓存或本地备份目录；这些目录里没有文件时只有 `.dump`。已经转发到飞书的图片只保留数据库中的外部引用，文件包不保存飞书上的图片。
 
 每个文件只上传一次，放在一个前缀下：每月 1 日放 `monthly/`，周日放 `weekly/`，其他日子放 `daily/`。可以在对象存储里按前缀设不同的过期时间。
 
-恢复时同时取回这一对文件（只有 `.dump` 的就只恢复数据库）：使用与数据库版本兼容的 `pg_restore` 将 `.dump` 恢复到空数据库，再把文件包解压到数据目录根目录（Docker 中为 `/data`，非 Docker 使用 `AIHOT_DATA_DIR`，默认 `.data`），保留包内的子目录结构，并确保运行进程可读取这些文件。只恢复数据库不能找回仍由 `local:` 引用的反馈截图；旧备份中没有包含的文件也无法凭数据库引用恢复。
+恢复时先在对象存储中按 `<库名>-<时间>-<运行ID>.json` 选取最新且包含 `"complete": true` 的完成清单（不要只凭 `.dump` 后缀选取），按清单里记录的 `dump` 和 `files` 对象键及 `sha256` 校验值核对并取回这一对文件（`files` 为 `null` 时只恢复数据库）：使用与数据库版本兼容的 `pg_restore` 将 `.dump` 恢复到空数据库，再把文件包解压到数据目录根目录（Docker 中为 `/data`，非 Docker 使用 `AIHOT_DATA_DIR`，默认 `.data`），保留包内的子目录结构，并确保运行进程可读取这些文件。只恢复数据库不能找回仍由 `local:` 引用的反馈截图；旧备份中没有包含的文件也无法凭数据库引用恢复。
+
+上传前会实际解码整个数据库归档，另行校验附件压缩包。恢复演练需要从对象存储取回文件，并在隔离的空数据库执行 `pg_restore --exit-on-error`。演练时关闭采集、付费模型、消息推送和 SEO 外发，检查恢复点、核心数据和文件引用，并记录实际恢复耗时。
 
 下面的手动导出只包含数据库，不包含上述附件目录：
 
@@ -336,3 +353,7 @@ cd apps/web && NODE_ENV=production node --env-file=../../.env server.ts   # 网�
 三个进程要一直运行，生产环境用 systemd 或 pm2 守护（守护配置里同样设 `NODE_ENV=production`）。停止 worker 时给它 515 秒（systemd 的 `TimeoutStopSec=515`、pm2 的 `kill_timeout: 515000` 和 `treekill: false`），覆盖队列的 470 秒排空和数据库清理；systemd 还需设 `KillMode=mixed`，只先通知主进程停止接任务，让正在备份的 `pg_dump`、`tar` 自然完成。被提前杀掉的调用结果不明，要等至少半小时自动放行后才会重试。
 
 开发时用带热更新的方式：`npm run dev:api`、`npm run dev:worker`、`npm run dev:web`。开发时想免登录进后台，在 `.env` 里设 `DEV_AUTH_ROLE=admin`（生产环境会拒绝启动）。
+
+### 地区规范升级
+
+中文地区枚举见 `industry/countries.ts` 的 `REGIONS`，数据库、API 与筛选均使用同一中文值。旧英文 URL 只在网页入口 308 重定向，API 不接受别名；旧地区标签不作为筛选依据。Docker setup 在迁移完成后运行 `node scripts/backfill-country-region.ts --apply`，重算出版记录及日报/周报/月报的 JSON 引用，成功才启动 API/worker。非 Docker 部署需在启动新版前同样执行。回填后重启 API 与 Web 以丢弃进程缓存；新版浏览器时间线快照版本已更新。没有可靠项目地区证据的记录保留 null（不伪装为全球），输出未核实条数与样本，卡片明确显示“地区待核实”；须根据原文补齐后再次回填。不要在数据库不可用时声称历史数据已经修复。

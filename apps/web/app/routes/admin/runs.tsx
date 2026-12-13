@@ -83,7 +83,7 @@ export default function RunsAdmin({ loaderData }: Route.ComponentProps) {
                 align: "right" as const,
                 render: ([, v]: [string, Record<string, { n: number; oldest: string }>]) => (v[st] ? <span title={`最早 ${bj(v[st]!.oldest, true)}`}>{num(v[st]!.n)}</span> : <span className="text-ink-4">0</span>),
               })),
-              { key: "old", label: "最早排队", render: ([, v]) => <Time at={v.created?.oldest ?? v.retry?.oldest ?? null} /> },
+              { key: "old", label: "最早排队", render: ([, v]) => <Time at={[v.created?.oldest, v.retry?.oldest].filter(Boolean).sort()[0] ?? null} /> },
             ]}
           />
         </Card>
@@ -111,7 +111,8 @@ export default function RunsAdmin({ loaderData }: Route.ComponentProps) {
             rowKey={(j) => j.name}
             columns={[
               { key: "n", label: "队列", render: (j) => <span className="font-mono text-ui-caption-lg">{j.name}</span> },
-              { key: "c", label: "失败", align: "right", render: (j) => num(j.failed) },
+              { key: "c", label: "执行失败", align: "right", render: (j) => num(j.failed) },
+              { key: "b", label: "已执行、采集失败", align: "right", render: (j) => num(j.business_failed) },
               { key: "l", label: "最近", render: (j) => <Time at={j.last} /> },
               { key: "o", label: "最近错误", render: (j) => <span className="line-clamp-2 font-mono text-ui-caption-md text-ink-3">{j.last_output}</span> },
             ]}

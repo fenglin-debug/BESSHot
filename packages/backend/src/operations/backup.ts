@@ -6,7 +6,8 @@
 import { execFile } from "node:child_process";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, link, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { copyFile, link, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { devNull } from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -19,8 +20,6 @@ import { redactJobError } from "../lib/redact.ts";
 import { FEEDBACK_SCREENSHOTS_DIR, referencedLocalScreenshots, screenshotsForwarded } from "./feedback.ts";
 
 const run = promisify(execFile);
-// Keep only the latest verified local pair once uploaded to the object store.
-const KEEP_LOCAL = 1;
 
 export interface Store {
   secretId: string;
@@ -125,28 +124,181 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-async function rotateLocalBackups(dir: string, name: string, currentStamp: string, keepCount: number): Promise<void> {
+function backupDbName(): string {
+  return sql.options.database.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+}
+
+function manifestFileName(name: string): string {
+  return `${name}-latest.json`;
+}
+
+function isValidLocalEntry(value: unknown): value is LocalBackupEntry {
+  if (!value || typeof value !== "object") return false;
+  const entry = value as Partial<LocalBackupEntry>;
+  return (
+    typeof entry.id === "string" && entry.id.length > 0 &&
+    typeof entry.at === "string" && entry.at.length > 0 &&
+    typeof entry.dump === "string" && entry.dump.length > 0 &&
+    (entry.files === null || (typeof entry.files === "string" && entry.files.length > 0)) &&
+    typeof entry.uploaded === "boolean"
+  );
+}
+
+function isValidLocalManifest(value: unknown): value is LocalBackupManifest {
+  if (!value || typeof value !== "object") return false;
+  const manifest = value as Partial<LocalBackupManifest>;
+  if (!isValidLocalEntry(manifest.latest)) return false;
+  return manifest.lastUploaded === undefined || isValidLocalEntry(manifest.lastUploaded);
+}
+
+function manifestFiles(manifest: LocalBackupManifest): Set<string> {
+  const files = new Set<string>([manifest.latest.dump]);
+  if (manifest.latest.files) files.add(manifest.latest.files);
+  if (manifest.lastUploaded) {
+    files.add(manifest.lastUploaded.dump);
+    if (manifest.lastUploaded.files) files.add(manifest.lastUploaded.files);
+  }
+  return files;
+}
+
+/** Reads the local backup manifest from `dir`, returning null when absent or invalid. */
+export async function readLocalBackupManifest(
+  dir = path.join(config.dataDir, "backups"),
+  name = backupDbName(),
+): Promise<LocalBackupManifest | null> {
+  try {
+    const raw = await readFile(path.join(dir, manifestFileName(name)), "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    return isValidLocalManifest(parsed) ? parsed : null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+async function loadOrQuarantineLocalManifest(
+  dir: string,
+  name: string,
+  backupId: string,
+): Promise<{ manifest: LocalBackupManifest | null; quarantined: string | null }> {
+  const target = path.join(dir, manifestFileName(name));
+  let raw: string;
+  try {
+    raw = await readFile(target, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { manifest: null, quarantined: null };
+    throw error;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (isValidLocalManifest(parsed)) return { manifest: parsed, quarantined: null };
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  const quarantined = path.join(dir, `${name}-latest.corrupt-${backupId}.json`);
+  await rename(target, quarantined);
+  return { manifest: null, quarantined };
+}
+
+async function entryFilesExist(dir: string, entry: LocalBackupEntry): Promise<boolean> {
+  try {
+    await stat(path.join(dir, entry.dump));
+    if (entry.files) await stat(path.join(dir, entry.files));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+const localBackupLocks = new Map<string, Promise<void>>();
+
+async function waitForUnlock(promise: Promise<void>, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (!signal) {
+    await promise;
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+/**
+ * Serialize backup publication, upload, and cleanup per database name across both in-process
+ * callers (via an in-memory promise chain) and worker processes (via a PostgreSQL advisory lock).
+ */
+async function withBackupLock<T>(name: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  while (true) {
+    const prev = localBackupLocks.get(name);
+    if (!prev) break;
+    await waitForUnlock(prev, signal);
+  }
+  let releaseLocal!: () => void;
+  const mine = new Promise<void>((resolve) => {
+    releaseLocal = resolve;
+  });
+  localBackupLocks.set(name, mine);
+
+  let lockConn: Awaited<ReturnType<typeof sql.reserve>> | null = null;
+  let dbLocked = false;
+  try {
+    signal?.throwIfAborted();
+    lockConn = await sql.reserve();
+    await lockConn`SELECT pg_advisory_lock(hashtextextended(${`backup.run:${name}`}, 0))`;
+    dbLocked = true;
+    signal?.throwIfAborted();
+    return await fn();
+  } finally {
+    if (dbLocked && lockConn) {
+      await lockConn`SELECT pg_advisory_unlock(hashtextextended(${`backup.run:${name}`}, 0))`.catch(() => {});
+    }
+    lockConn?.release();
+    if (localBackupLocks.get(name) === mine) localBackupLocks.delete(name);
+    releaseLocal();
+  }
+}
+
+async function writeManifestAtomic(dir: string, name: string, runId: string, manifest: LocalBackupManifest): Promise<void> {
+  const target = path.join(dir, manifestFileName(name));
+  const tmp = path.join(dir, `.tmp-${name}-latest-${runId}.json`);
+  try {
+    await writeFile(tmp, `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    await rename(tmp, target);
+  } finally {
+    await rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
+async function removeBackupEntryFiles(dir: string, entry: LocalBackupEntry, keepFiles: Set<string>): Promise<void> {
+  if (!keepFiles.has(entry.dump)) await rm(path.join(dir, entry.dump), { force: true });
+  if (entry.files && !keepFiles.has(entry.files)) await rm(path.join(dir, entry.files), { force: true });
+}
+
+async function rotateLocalBackups(dir: string, name: string, manifest: LocalBackupManifest): Promise<void> {
   const escaped = escapeRegExp(name);
-  const dumpRe = new RegExp(`^${escaped}-(\\d{12})\\.dump$`);
-  const filesRe = new RegExp(`^${escaped}-files-(\\d{12})\\.tar\\.gz$`);
-  const byStamp = new Map<string, string[]>();
+  const dumpRe = new RegExp(`^${escaped}-(\\d{12}(?:-[0-9a-f]{8})?)\\.dump$`);
+  const filesRe = new RegExp(`^${escaped}-files-(\\d{12}(?:-[0-9a-f]{8})?)\\.tar\\.gz$`);
+  const keep = manifestFiles(manifest);
   for (const entry of await readdir(dir)) {
     if (entry.startsWith(`${name}-`) && entry.endsWith(".part")) {
       await rm(path.join(dir, entry), { force: true });
       continue;
     }
-    const stamp = dumpRe.exec(entry)?.[1] ?? filesRe.exec(entry)?.[1];
-    if (!stamp) continue;
-    const group = byStamp.get(stamp) ?? [];
-    group.push(entry);
-    byStamp.set(stamp, group);
-  }
-  const stamps = [...byStamp.keys()].sort().reverse();
-  const kept = new Set(stamps.slice(0, keepCount));
-  kept.add(currentStamp);
-  for (const [stamp, entries] of byStamp) {
-    if (kept.has(stamp)) continue;
-    for (const entry of entries) await rm(path.join(dir, entry), { force: true });
+    if ((dumpRe.test(entry) || filesRe.test(entry)) && !keep.has(entry)) {
+      await rm(path.join(dir, entry), { force: true });
+    }
   }
 }
 
@@ -157,17 +309,34 @@ const PART_SIZE = 64 * 1024 * 1024;
 const MULTIPART_FROM = 100 * 1024 * 1024;
 const ATTEMPTS = 3;
 
+function fetchSignal(timeoutMs: number, signal?: AbortSignal): AbortSignal {
+  return signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs);
+}
+
 /** Retrying the same part number replaces that part. Do not replay initiation, which creates a new upload. */
-async function putPart(send: () => Promise<Response>): Promise<Response> {
+async function putPart(send: () => Promise<Response>, signal?: AbortSignal): Promise<Response> {
   for (let attempt = 1; ; attempt++) {
+    signal?.throwIfAborted();
     try {
       const res = await send();
       if (res.ok || (res.status < 500 && res.status !== 429) || attempt === ATTEMPTS) return res;
       await res.body?.cancel();
     } catch (error) {
+      if (signal?.aborted) throw signal.reason;
       if (attempt === ATTEMPTS) throw error;
     }
-    await new Promise((resolve) => setTimeout(resolve, attempt * 1_000));
+    if (signal?.aborted) throw signal.reason;
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, attempt * 1_000);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal!.reason);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
   }
 }
 
@@ -185,12 +354,14 @@ async function readPart(file: string, start: number, length: number): Promise<Bu
  */
 export async function upload(
   s: Store, key: string, file: string, sha: string, size: number,
-  limits: { partSize?: number; threshold?: number } = {},
+  limits: { partSize?: number; threshold?: number; signal?: AbortSignal; contentType?: string } = {},
 ): Promise<void> {
+  limits.signal?.throwIfAborted();
+  const contentType = limits.contentType ?? "application/octet-stream";
   const url = new URL(`${s.endpoint}/${key}`);
   if (size < (limits.threshold ?? MULTIPART_FROM)) {
-    const headers = signV4({ method: "PUT", url, region: s.region, accessKey: s.secretId, secretKey: s.secretKey, payloadHash: sha, headers: { "content-length": String(size), "content-type": "application/octet-stream" } });
-    const res = await fetch(url, { method: "PUT", headers, body: createReadStream(file) as never, duplex: "half", signal: AbortSignal.timeout(60 * 60_000) } as RequestInit);
+    const headers = signV4({ method: "PUT", url, region: s.region, accessKey: s.secretId, secretKey: s.secretKey, payloadHash: sha, headers: { "content-length": String(size), "content-type": contentType } });
+    const res = await fetch(url, { method: "PUT", headers, body: createReadStream(file) as never, duplex: "half", signal: fetchSignal(60 * 60_000, limits.signal) } as RequestInit);
     if (!res.ok) throw new Error(`backup upload ${key}: HTTP ${res.status} ${(await res.text()).slice(0, 300)}`);
     return;
   }
@@ -203,8 +374,8 @@ export async function upload(
   const create = new URL(url);
   create.searchParams.set("uploads", "");
   const created = await fetch(create, {
-    method: "POST", headers: sign("POST", create, EMPTY_SHA, { "content-type": "application/octet-stream" }),
-    signal: AbortSignal.timeout(60_000),
+    method: "POST", headers: sign("POST", create, EMPTY_SHA, { "content-type": contentType }),
+    signal: fetchSignal(60_000, limits.signal),
   });
   const uploadId = created.ok ? /<UploadId>([^<]+)<\/UploadId>/.exec(await created.text())?.[1] : undefined;
   if (!uploadId) throw new Error(`backup multipart ${key}: could not start (HTTP ${created.status})`);
@@ -215,6 +386,7 @@ export async function upload(
     // 2. The parts, one request each.
     const parts: Array<{ number: number; etag: string }> = [];
     for (let number = 1, offset = 0; offset < size; number++, offset += partSize) {
+      limits.signal?.throwIfAborted();
       const length = Math.min(partSize, size - offset);
       const body = await readPart(file, offset, length);
       const target = new URL(url);
@@ -223,17 +395,18 @@ export async function upload(
       const partSha = hex(body);
       const res = await putPart(() => fetch(target, {
         method: "PUT", headers: sign("PUT", target, partSha, { "content-length": String(body.length), "content-type": "application/octet-stream" }),
-        body: body as never, signal: AbortSignal.timeout(10 * 60_000),
-      }));
+        body: body as never, signal: fetchSignal(10 * 60_000, limits.signal),
+      }), limits.signal);
       const etag = res.headers.get("etag");
       if (!res.ok || !etag) throw new Error(`backup multipart ${key} part ${number}: HTTP ${res.status}${etag ? "" : " without an ETag"}`);
       parts.push({ number, etag });
     }
+    limits.signal?.throwIfAborted();
     // 3. The store joins the parts only when every ETag is listed back.
     const xml = `<CompleteMultipartUpload>${parts.map((p) => `<Part><PartNumber>${p.number}</PartNumber><ETag>${p.etag}</ETag></Part>`).join("")}</CompleteMultipartUpload>`;
     const headers = sign("POST", uploadUrl, hex(xml), { "content-length": String(Buffer.byteLength(xml)), "content-type": "application/xml" });
     // COS can send HTTP 200 and keep the response open for minutes while it joins the parts.
-    const res = await fetch(uploadUrl, { method: "POST", headers, body: xml, signal: AbortSignal.timeout(10 * 60_000) });
+    const res = await fetch(uploadUrl, { method: "POST", headers, body: xml, signal: fetchSignal(10 * 60_000, limits.signal) });
     const answer = (await res.text()).trim().replace(/^<\?xml[^>]*\?>\s*/, "");
     if (!res.ok || !/^<CompleteMultipartUploadResult(?:\s[^>]*)?>[\s\S]*<\/CompleteMultipartUploadResult>$/.test(answer)) {
       const code = /<Code>([A-Za-z0-9]+)<\/Code>/.exec(answer)?.[1];
@@ -253,202 +426,363 @@ export async function upload(
   }
 }
 
-export async function runBackup(now = new Date()) {
-  const s = store();
-  const dir = path.join(config.dataDir, "backups");
-  await mkdir(dir, { recursive: true });
-  const stamp = now.toISOString().slice(0, 16).replace(/[-:T]/g, "");
-  const runId = randomUUID().slice(0, 8);
+export async function runBackup(now = new Date(), opts: { signal?: AbortSignal } = {}) {
+  const signal = opts.signal;
   // Named after the database ("news_db" → news-db-…), so two databases backed up into one store stay apart.
-  const name = sql.options.database.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  const dump = path.join(dir, `${name}-${stamp}.dump`);
-  const dumpTmp = path.join(dir, `.tmp-${name}-${stamp}-${runId}.dump`);
-  const files = path.join(dir, `${name}-files-${stamp}.tar.gz`);
-  const filesTmp = path.join(dir, `.tmp-${name}-files-${stamp}-${runId}.tar.gz`);
-  const stageDir = path.join(dir, `.stage-${name}-${stamp}-${runId}`);
-  // execFile includes argv in failures. Give libpq credentials through its environment so neither
-  // process listings nor a failed job's stored error contain them; keep other connection options.
-  const connection = new URL(config.databaseUrl);
-  const secrets: string[] = [];
-  const dumpEnv = { ...process.env,
-    ...(connection.username ? { PGUSER: decodeURIComponent(connection.username) } : {}),
-    ...(connection.password ? { PGPASSWORD: decodeURIComponent(connection.password) } : {}),
-  };
-  if (connection.password) secrets.push(decodeURIComponent(connection.password));
-  connection.username = connection.password = "";
-  // libpq decodes percent escapes but not form-style '+'. Keep non-credential options byte-for-byte.
-  connection.search = connection.search.slice(1).split("&").filter(option => {
-    const separator = option.indexOf("=");
-    const key = decodeURIComponent(option.slice(0, separator));
-    if (key !== "user" && key !== "password") return true;
-    const value = decodeURIComponent(option.slice(separator + 1));
-    dumpEnv[key === "user" ? "PGUSER" : "PGPASSWORD"] = value;
-    if (key === "password" && value) secrets.push(value);
-    return false;
-  }).join("&");
+  const name = backupDbName();
+  return withBackupLock(name, signal, async () => {
+    const s = store();
+    const dir = path.join(config.dataDir, "backups");
+    await mkdir(dir, { recursive: true });
+    const stamp = now.toISOString().slice(0, 16).replace(/[-:T]/g, "");
+    const runId = randomUUID().slice(0, 8);
+    const backupId = `${stamp}-${runId}`;
+    const dumpName = `${name}-${backupId}.dump`;
+    const filesName = `${name}-files-${backupId}.tar.gz`;
+    const remoteManifestName = `${name}-${backupId}.json`;
+    const dump = path.join(dir, dumpName);
+    const dumpTmp = path.join(dir, `.tmp-${dumpName}`);
+    const files = path.join(dir, filesName);
+    const filesTmp = path.join(dir, `.tmp-${filesName}`);
+    const remoteManifestTmp = path.join(dir, `.tmp-${remoteManifestName}`);
+    const stageDir = path.join(dir, `.stage-${name}-${backupId}`);
+    // execFile includes argv in failures. Give libpq credentials through its environment so neither
+    // process listings nor a failed job's stored error contain them; keep other connection options.
+    const connection = new URL(config.databaseUrl);
+    const secrets: string[] = [];
+    const dumpEnv = { ...process.env,
+      ...(connection.username ? { PGUSER: decodeURIComponent(connection.username) } : {}),
+      ...(connection.password ? { PGPASSWORD: decodeURIComponent(connection.password) } : {}),
+    };
+    if (connection.password) secrets.push(decodeURIComponent(connection.password));
+    connection.username = connection.password = "";
+    // libpq decodes percent escapes but not form-style '+'. Keep non-credential options byte-for-byte.
+    connection.search = connection.search.slice(1).split("&").filter(option => {
+      const separator = option.indexOf("=");
+      const key = decodeURIComponent(option.slice(0, separator));
+      if (key !== "user" && key !== "password") return true;
+      const value = decodeURIComponent(option.slice(separator + 1));
+      dumpEnv[key === "user" ? "PGUSER" : "PGPASSWORD"] = value;
+      if (key === "password" && value) secrets.push(value);
+      return false;
+    }).join("&");
 
-  const inspectDir = async (rel: string): Promise<boolean> => {
-    const info = await stat(path.join(config.dataDir, rel)).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT") return null;
-      throw error;
-    });
-    if (!info) return false;
-    if (!info.isDirectory()) throw new Error(`backup ${rel} path is not a directory`);
-    return true;
-  };
-  const captureFilesError = (error: unknown) => {
-    // tar's own words: the message starts with the whole command line, which can fill the excerpt.
-    const stderr = (error as { stderr?: unknown })?.stderr;
-    return String(typeof stderr === "string" && stderr.trim() ? stderr.trim() : error instanceof Error ? error.message : error).slice(0, 300);
-  };
+    const inspectDir = async (rel: string): Promise<boolean> => {
+      const info = await stat(path.join(config.dataDir, rel)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!info) return false;
+      if (!info.isDirectory()) throw new Error(`backup ${rel} path is not a directory`);
+      return true;
+    };
+    const captureFilesError = (error: unknown) => {
+      // tar's own words: the message starts with the whole command line, which can fill the excerpt.
+      const stderr = (error as { stderr?: unknown })?.stderr;
+      return String(typeof stderr === "string" && stderr.trim() ? stderr.trim() : error instanceof Error ? error.message : error).slice(0, 300);
+    };
 
-  let filesError: string | null = null;
-  let stagedScreenshots = false;
-  let hasFiles = false;
+    let filesError: string | null = null;
+    let stagedScreenshots = false;
+    let hasFiles = false;
 
-  try {
-    // Pin screenshots to the exact database snapshot exported for pg_dump so a concurrent Feishu
-    // transfer cannot remove a local: file before it is staged while leaving local: inside the dump.
-    const conn = await sql.reserve();
-    let screenshotLocked = false;
-    let snapshotTx = false;
     try {
-      await conn`SELECT pg_advisory_lock(hashtext('backup.feedback_screenshots'))`;
-      screenshotLocked = true;
-      await conn`BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
-      snapshotTx = true;
-      const [{ snapshot }] = await conn<{ snapshot: string }[]>`SELECT pg_export_snapshot() AS snapshot`;
-
+      // Pin screenshots to the exact database snapshot exported for pg_dump so a concurrent Feishu
+      // transfer cannot remove a local: file before it is staged while leaving local: inside the dump.
+      const conn = await sql.reserve();
+      let screenshotLocked = false;
+      let snapshotTx = false;
       try {
-        const referenced = await referencedLocalScreenshots(conn);
-        const shotsRoot = path.join(config.dataDir, FEEDBACK_SCREENSHOTS_DIR);
-        const hasShotsDir = await inspectDir(FEEDBACK_SCREENSHOTS_DIR);
-        if (!hasShotsDir) {
-          if (referenced.size > 0) {
-            throw new Error(`missing referenced feedback screenshot: ${[...referenced].sort()[0]!}`);
+        await conn`SELECT pg_advisory_lock(hashtext('backup.feedback_screenshots'))`;
+        screenshotLocked = true;
+        await conn`BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+        snapshotTx = true;
+        const [{ snapshot }] = await conn<{ snapshot: string }[]>`SELECT pg_export_snapshot() AS snapshot`;
+
+        try {
+          const referenced = await referencedLocalScreenshots(conn);
+          const shotsRoot = path.join(config.dataDir, FEEDBACK_SCREENSHOTS_DIR);
+          const hasShotsDir = await inspectDir(FEEDBACK_SCREENSHOTS_DIR);
+          if (!hasShotsDir) {
+            if (referenced.size > 0) {
+              throw new Error(`missing referenced feedback screenshot: ${[...referenced].sort()[0]!}`);
+            }
+          } else if (!screenshotsForwarded()) {
+            const entries = await readdir(shotsRoot, { recursive: true, withFileTypes: true });
+            const present = new Set<string>();
+            for (const entry of entries) {
+              if (entry.isDirectory()) continue;
+              const rel = path.relative(shotsRoot, path.join(entry.parentPath, entry.name));
+              await stageFile(path.join(shotsRoot, rel), path.join(stageDir, FEEDBACK_SCREENSHOTS_DIR, rel));
+              stagedScreenshots = true;
+              if (!rel.includes(path.sep) && !rel.includes("/")) present.add(entry.name);
+            }
+            for (const fileName of [...referenced].sort()) {
+              if (!present.has(fileName)) throw new Error(`missing referenced feedback screenshot: ${fileName}`);
+            }
+          } else if (referenced.size > 0) {
+            const entries = await readdir(shotsRoot, { withFileTypes: true });
+            const present = new Set(entries.filter(entry => !entry.isDirectory()).map(entry => entry.name));
+            for (const fileName of [...referenced].sort()) {
+              if (!present.has(fileName)) throw new Error(`missing referenced feedback screenshot: ${fileName}`);
+              await stageFile(path.join(shotsRoot, fileName), path.join(stageDir, FEEDBACK_SCREENSHOTS_DIR, fileName));
+              stagedScreenshots = true;
+            }
           }
-        } else if (!screenshotsForwarded()) {
-          const entries = await readdir(shotsRoot, { recursive: true, withFileTypes: true });
-          const present = new Set<string>();
-          for (const entry of entries) {
-            if (entry.isDirectory()) continue;
-            const rel = path.relative(shotsRoot, path.join(entry.parentPath, entry.name));
-            await stageFile(path.join(shotsRoot, rel), path.join(stageDir, FEEDBACK_SCREENSHOTS_DIR, rel));
-            stagedScreenshots = true;
-            if (!rel.includes(path.sep) && !rel.includes("/")) present.add(entry.name);
-          }
-          for (const fileName of [...referenced].sort()) {
-            if (!present.has(fileName)) throw new Error(`missing referenced feedback screenshot: ${fileName}`);
-          }
-        } else if (referenced.size > 0) {
-          const entries = await readdir(shotsRoot, { withFileTypes: true });
-          const present = new Set(entries.filter(entry => !entry.isDirectory()).map(entry => entry.name));
-          for (const fileName of [...referenced].sort()) {
-            if (!present.has(fileName)) throw new Error(`missing referenced feedback screenshot: ${fileName}`);
-            await stageFile(path.join(shotsRoot, fileName), path.join(stageDir, FEEDBACK_SCREENSHOTS_DIR, fileName));
-            stagedScreenshots = true;
+        } catch (error: unknown) {
+          if (signal?.aborted) throw error;
+          filesError = captureFilesError(error);
+        } finally {
+          if (screenshotLocked) {
+            await conn`SELECT pg_advisory_unlock(hashtext('backup.feedback_screenshots'))`.catch(() => {});
+            screenshotLocked = false;
           }
         }
-      } catch (error: unknown) {
-        filesError = captureFilesError(error);
+
+        // Raw analytics events keep their table but not their rows: the privacy notice keeps them 30 days, a backup
+        // lives up to 100, and their daily aggregates and visitor states are tables of their own.
+        try {
+          await rm(dumpTmp, { force: true });
+          await run("pg_dump", ["--format=custom", "--compress=6", "--no-owner", "--exclude-table-data=analytics_events", `--snapshot=${snapshot}`, "--file", dumpTmp, connection.href], { env: dumpEnv, maxBuffer: 16 * 1024 * 1024, signal });
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          throw new Error(redactJobError(String(error), secrets));
+        }
       } finally {
-        if (screenshotLocked) {
-          await conn`SELECT pg_advisory_unlock(hashtext('backup.feedback_screenshots'))`.catch(() => {});
-          screenshotLocked = false;
+        if (screenshotLocked) await conn`SELECT pg_advisory_unlock(hashtext('backup.feedback_screenshots'))`.catch(() => {});
+        if (snapshotTx) await conn`ROLLBACK`.catch(() => {});
+        conn.release();
+      }
+
+      // Verify before shipping: the archive must list cleanly.
+      // A readable directory does not prove the data blocks can be decompressed. Decode the archive
+      // without a database connection or a second copy of the dump on disk.
+      await run("pg_restore", ["--exit-on-error", "--file", devNull, dumpTmp], { signal });
+
+      if (!filesError) {
+        try {
+          const tarArgs: string[] = [];
+          if (await inspectDir("uploads")) {
+            if ((await readdir(path.join(config.dataDir, "uploads"), { recursive: true, withFileTypes: true })).some(entry => !entry.isDirectory())) {
+              tarArgs.push("-C", config.dataDir, "uploads");
+            }
+          }
+          if (stagedScreenshots) {
+            tarArgs.push("-C", stageDir, FEEDBACK_SCREENSHOTS_DIR);
+          }
+          if (tarArgs.length) {
+            const pack = async () => {
+              signal?.throwIfAborted();
+              await rm(filesTmp, { force: true });
+              await run("tar", ["-czf", filesTmp, ...tarArgs], { signal });
+              await verifyGzipArchive(filesTmp);
+            };
+            await pack().catch((err) => {
+              if (signal?.aborted) throw err;
+              return pack();
+            });
+            hasFiles = true;
+          }
+        } catch (error: unknown) {
+          if (signal?.aborted) throw error;
+          await rm(filesTmp, { force: true });
+          filesError = captureFilesError(error);
         }
       }
 
-      // Raw analytics events keep their table but not their rows: the privacy notice keeps them 30 days, a backup
-      // lives up to 100, and their daily aggregates and visitor states are tables of their own.
-      try {
-        await rm(dumpTmp, { force: true });
-        await run("pg_dump", ["--format=custom", "--compress=6", "--no-owner", "--exclude-table-data=analytics_events", `--snapshot=${snapshot}`, "--file", dumpTmp, connection.href], { env: dumpEnv, maxBuffer: 16 * 1024 * 1024 });
-      } catch (error) {
-        throw new Error(redactJobError(String(error), secrets));
+      signal?.throwIfAborted();
+      const { manifest: prevManifest, quarantined } = await loadOrQuarantineLocalManifest(dir, name, backupId);
+      const entry: LocalBackupEntry = {
+        id: backupId,
+        at: now.toISOString(),
+        dump: dumpName,
+        files: hasFiles && !filesError ? filesName : null,
+        uploaded: false,
+      };
+
+      const ship: Array<{ path: string; name: string }> = [];
+      if (!filesError) {
+        let dumpMoved = false;
+        let filesMoved = false;
+        try {
+          await rename(dumpTmp, dump);
+          dumpMoved = true;
+          if (hasFiles) {
+            await rename(filesTmp, files);
+            filesMoved = true;
+          }
+          await writeManifestAtomic(dir, name, runId, {
+            latest: entry,
+            ...(prevManifest?.lastUploaded ? { lastUploaded: prevManifest.lastUploaded } : {}),
+          });
+        } catch (error) {
+          if (filesMoved) await rm(files, { force: true }).catch(() => {});
+          if (dumpMoved) await rm(dump, { force: true }).catch(() => {});
+          throw error;
+        }
+        if (prevManifest && !prevManifest.latest.uploaded && prevManifest.latest.id !== prevManifest.lastUploaded?.id) {
+          const keep = manifestFiles({ latest: entry, ...(prevManifest.lastUploaded ? { lastUploaded: prevManifest.lastUploaded } : {}) });
+          await removeBackupEntryFiles(dir, prevManifest.latest, keep);
+        }
+        ship.push({ path: dump, name: dumpName });
+        if (hasFiles) ship.push({ path: files, name: filesName });
+      } else {
+        const dumpRe = new RegExp(`^${escapeRegExp(name)}-(\\d{12}(?:-[0-9a-f]{8})?)\\.dump$`);
+        const hasAnyExistingDump = prevManifest !== null || (await readdir(dir)).some(file => dumpRe.test(file));
+        let dumpPath = dumpTmp;
+        if (!hasAnyExistingDump) {
+          await rename(dumpTmp, dump);
+          dumpPath = dump;
+        }
+        ship.push({ path: dumpPath, name: dumpName });
       }
-    } finally {
-      if (screenshotLocked) await conn`SELECT pg_advisory_unlock(hashtext('backup.feedback_screenshots'))`.catch(() => {});
-      if (snapshotTx) await conn`ROLLBACK`.catch(() => {});
-      conn.release();
-    }
 
-    // Verify before shipping: the archive must list cleanly.
-    await run("pg_restore", ["--list", dumpTmp], { maxBuffer: 64 * 1024 * 1024 });
+      const out: RemoteBackupObject[] = [];
+      const today = beijingDate(now);
+      const prefix = today.endsWith("-01") ? "monthly" : beijingWeekday(today) === "星期日" ? "weekly" : "daily";
+      const recordSummary = async (summary: BackupSummary) => {
+        await sql`INSERT INTO settings (key, value, updated_by) VALUES ('backup.last', ${sql.json(summary as never)}, 'backup')
+                  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+      };
 
-    if (!filesError) {
+      let caughtUploadError: unknown = null;
+      let remoteManifest: RemoteBackupObject | undefined;
       try {
-        const tarArgs: string[] = [];
-        if (await inspectDir("uploads")) {
-          if ((await readdir(path.join(config.dataDir, "uploads"), { recursive: true, withFileTypes: true })).some(entry => !entry.isDirectory())) {
-            tarArgs.push("-C", config.dataDir, "uploads");
+        for (const item of ship) {
+          signal?.throwIfAborted();
+          const size = (await stat(item.path)).size;
+          const sha = await fileSha256(item.path);
+          // The chosen prefix carries the file's retention class.
+          const key = `${prefix}/${item.name}`;
+          if (s) await upload(s, key, item.path, sha, size, { signal });
+          out.push({ key: s ? key : `local-only:${item.name}`, bytes: size, sha256: sha });
+        }
+        if (s && !filesError) {
+          signal?.throwIfAborted();
+          const dumpObj = out.find((o) => o.key.endsWith(".dump"));
+          if (!dumpObj) throw new Error("missing uploaded dump object");
+          const filesObj = hasFiles ? (out.find((o) => o.key.endsWith(".tar.gz")) ?? null) : null;
+          const completion: RemoteBackupManifest = {
+            version: 1,
+            id: backupId,
+            database: name,
+            at: now.toISOString(),
+            complete: true,
+            dump: dumpObj,
+            files: filesObj,
+          };
+          const body = `${JSON.stringify(completion, null, 2)}\n`;
+          await writeFile(remoteManifestTmp, body, "utf8");
+          const bytes = Buffer.byteLength(body);
+          const sha = hex(body);
+          const manifestKey = `${prefix}/${remoteManifestName}`;
+          await upload(s, manifestKey, remoteManifestTmp, sha, bytes, { signal, contentType: "application/json" });
+          remoteManifest = { key: manifestKey, bytes, sha256: sha };
+        }
+      } catch (error) {
+        caughtUploadError = error;
+      }
+
+      if (caughtUploadError) {
+        const uploadError = caughtUploadError instanceof Error ? caughtUploadError.message : String(caughtUploadError);
+        if (!filesError) {
+          const currentManifest = await readLocalBackupManifest(dir, name);
+          if (!currentManifest || currentManifest.latest.id === entry.id) {
+            const lastUploaded = currentManifest?.lastUploaded ?? prevManifest?.lastUploaded;
+            await writeManifestAtomic(dir, name, runId, {
+              latest: { ...entry, uploaded: false, uploadError },
+              ...(lastUploaded ? { lastUploaded } : {}),
+            });
           }
         }
-        if (stagedScreenshots) {
-          tarArgs.push("-C", stageDir, FEEDBACK_SCREENSHOTS_DIR);
-        }
-        if (tarArgs.length) {
-          const pack = async () => {
-            await rm(filesTmp, { force: true });
-            await run("tar", ["-czf", filesTmp, ...tarArgs]);
-            await verifyGzipArchive(filesTmp);
-          };
-          await pack().catch(() => pack());
-          hasFiles = true;
-        }
-      } catch (error: unknown) {
-        await rm(filesTmp, { force: true });
-        filesError = captureFilesError(error);
+        await recordSummary({
+          at: now.toISOString(),
+          uploaded: false,
+          objects: out,
+          ...(filesError ? { filesError } : {}),
+          uploadError,
+        });
+        throw caughtUploadError;
       }
-    }
 
-    const out: Array<{ key: string; bytes: number; sha256: string }> = [];
-    const today = beijingDate(now);
-    const prefix = today.endsWith("-01") ? "monthly" : beijingWeekday(today) === "星期日" ? "weekly" : "daily";
-    const ship = hasFiles && !filesError
-      ? [{ path: dumpTmp, name: path.basename(dump) }, { path: filesTmp, name: path.basename(files) }]
-      : [{ path: dumpTmp, name: path.basename(dump) }];
-    let uploadFailed = false;
-    try {
-      for (const item of ship) {
-        const size = (await stat(item.path)).size;
-        const sha = await fileSha256(item.path);
-        // The chosen prefix carries the file's retention class.
-        const key = `${prefix}/${item.name}`;
-        if (s) await upload(s, key, item.path, sha, size);
-        out.push({ key: s ? key : `local-only:${item.name}`, bytes: size, sha256: sha });
+      if (!filesError && s) {
+        signal?.throwIfAborted();
+        const uploadedEntry: LocalBackupEntry = { ...entry, uploaded: true };
+        const currentManifest = await readLocalBackupManifest(dir, name);
+        const ownFilesPresent = await entryFilesExist(dir, entry);
+        if (!currentManifest || currentManifest.latest.id === entry.id) {
+          if (ownFilesPresent) {
+            const uploadedManifest: LocalBackupManifest = { latest: uploadedEntry, lastUploaded: uploadedEntry };
+            await writeManifestAtomic(dir, name, runId, uploadedManifest);
+            if (!quarantined) await rotateLocalBackups(dir, name, uploadedManifest);
+          }
+        } else if (ownFilesPresent && (!currentManifest.lastUploaded || uploadedEntry.at >= currentManifest.lastUploaded.at)) {
+          const mergedManifest: LocalBackupManifest = {
+            latest: currentManifest.latest,
+            lastUploaded: uploadedEntry,
+          };
+          await writeManifestAtomic(dir, name, runId, mergedManifest);
+          if (!quarantined) await rotateLocalBackups(dir, name, mergedManifest);
+        }
       }
-    } catch (error) {
-      uploadFailed = true;
-      throw error;
+
+      const summary: BackupSummary = {
+        at: now.toISOString(),
+        uploaded: !!s && !filesError,
+        objects: out,
+        ...(remoteManifest ? { manifest: remoteManifest } : {}),
+        ...(filesError ? { filesError } : {}),
+      };
+      await recordSummary(summary);
+      if (!s) throw new Error("backup made locally but not uploaded: object store credentials are not configured");
+      if (filesError) throw new Error(`database backed up, but the file archive failed: ${filesError}`);
+      return summary;
     } finally {
-      if (!uploadFailed && !filesError) {
-        await rename(dumpTmp, dump);
-        if (hasFiles) await rename(filesTmp, files);
-        else await rm(files, { force: true });
-        await rotateLocalBackups(dir, name, stamp, KEEP_LOCAL);
-      } else if (!uploadFailed && filesError) {
-        const dumpRe = new RegExp(`^${escapeRegExp(name)}-(\\d{12})\\.dump$`);
-        const hasAnyExistingDump = (await readdir(dir)).some(entry => dumpRe.test(entry));
-        if (!hasAnyExistingDump) await rename(dumpTmp, dump);
-      }
+      await rm(stageDir, { recursive: true, force: true });
+      await rm(dumpTmp, { force: true });
+      await rm(filesTmp, { force: true });
+      await rm(remoteManifestTmp, { force: true });
     }
-    const summary = { at: now.toISOString(), uploaded: !!s && !filesError, objects: out, ...(filesError ? { filesError } : {}) };
-    await sql`INSERT INTO settings (key, value, updated_by) VALUES ('backup.last', ${sql.json(summary as never)}, 'backup')
-              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
-    if (!s) throw new Error("backup made locally but not uploaded: object store credentials are not configured");
-    if (filesError) throw new Error(`database backed up, but the file archive failed: ${filesError}`);
-    return summary;
-  } finally {
-    await rm(stageDir, { recursive: true, force: true });
-    await rm(dumpTmp, { force: true });
-    await rm(filesTmp, { force: true });
-  }
+  });
+}
+
+export interface RemoteBackupObject {
+  key: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface RemoteBackupManifest {
+  version: 1;
+  id: string;
+  database: string;
+  at: string;
+  complete: true;
+  dump: RemoteBackupObject;
+  files: RemoteBackupObject | null;
+}
+
+export interface LocalBackupEntry {
+  id: string;
+  at: string;
+  dump: string;
+  files: string | null;
+  uploaded: boolean;
+  uploadError?: string;
+}
+
+export interface LocalBackupManifest {
+  latest: LocalBackupEntry;
+  lastUploaded?: LocalBackupEntry;
 }
 
 export interface BackupSummary {
   at: string;
   uploaded: boolean;
+  objects?: RemoteBackupObject[];
+  manifest?: RemoteBackupObject;
   filesError?: string;
+  uploadError?: string;
 }
 
 /** Reads the latest recorded backup status from settings (`backup.last`). */

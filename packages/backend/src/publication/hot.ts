@@ -2,6 +2,7 @@
 // representative is still listed evidence of the story (regrouping or a withdrawal can undo it before
 // the next ranking); the web shows heat values, machine exits only ranks (stories.ts).
 import { HOT_FACE_LIMIT, type HotParticipant, type HotStripEntry } from "@aihot/contracts/site";
+import { isRegionFilterKey } from "@aihot/contracts/taxonomy";
 import { sql } from "../db.ts";
 import { storedHotRanking, tierRank, type HotEntry, type HotRanking } from "../events/hot.ts";
 import { shared } from "../lib/cache.ts";
@@ -95,8 +96,16 @@ async function queryRankingParticipants(ranking: HotRanking) {
 export async function loadHotStrip(): Promise<HotStripEntry[] | null> {
   const ranking = await latestHotRanking();
   if (!ranking || ranking.entries.length < 3) return null;
-  const participants = await rankingParticipants(ranking);
-  return ranking.entries.slice(0, 5).map((e) => ({
+  const entries = ranking.entries.slice(0, 5);
+  const [participants, reports] = await Promise.all([
+    rankingParticipants(ranking),
+    sql<{ article_id: string; region: string | null }[]>`
+      SELECT article_id, region FROM publications p
+      WHERE article_id IN ${sql(entries.map((entry) => entry.representativeItemId ?? ""))}
+        AND ${listedCondition(new Date())}`,
+  ]);
+  const regions = new Map(reports.map((report) => [report.article_id, [report.region].filter(isRegionFilterKey)]));
+  return entries.map((e) => ({
     rank: e.rank,
     title: e.title,
     heat: e.heat,
@@ -104,6 +113,7 @@ export async function loadHotStrip(): Promise<HotStripEntry[] | null> {
     storyPublicId: e.storyPublicId,
     itemId: e.representativeItemId,
     participants: participants(e),
+    regions: regions.get(e.representativeItemId ?? "") ?? [],
     participantCount: e.participantCount,
   }));
 }

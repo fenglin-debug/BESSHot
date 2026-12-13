@@ -1,24 +1,37 @@
 // Run after `npm run build -w @aihot/web`. Real production server/router, synthetic HTTP API only.
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { after, before, test } from "node:test";
 import * as cheerio from "cheerio";
+import { chromium } from "@playwright/test";
 import { ABOUT, ADMIN, NAV } from "@aihot/site";
 import { MODULES } from "@aihot/site/modules";
 import { SIGN_IN_HOME } from "@aihot/contracts/admin";
 import { ENGLISH } from "@aihot/contracts/english";
 import { isPrivatePage } from "@aihot/contracts/http-policy";
+import { browserReportPath } from "@aihot/contracts/pageviews";
 import { CATEGORY_KEYS } from "@aihot/contracts/taxonomy";
 import { UNSAFE_decodeViaTurboStream } from "react-router";
 import { pollFor } from "../../../tests/poll.ts";
-import { fakeApi, startWebServer, type WebServer } from "./web-server.ts";
+import { fakeApi, startWebServer, visit, type WebServer } from "./web-server.ts";
 
 let web: WebServer;
 let origin: string;
 let deadline: number;
 let contactQr = "/qr.png";
 const apiCookies: Array<string | undefined> = [];
+const pageviewReports: Array<{ path: string; source: string | null }> = [];
 const api = fakeApi(async (url, res, req) => {
   apiCookies.push(req.headers.cookie);
+  if (url.pathname === "/api/site/pageview" && req.method === "POST") {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    pageviewReports.push({ path: payload.path, source: browserReportPath(req.headers, origin) });
+    res.statusCode = 204;
+    return res.end();
+  }
   if (/^\/api\/site(?:\/en)?\/items\/long-lived(?:\/original)?$/.test(url.pathname)) return { id: "long-lived", title: url.pathname };
   // The English edition's answers (/api/site/en/…) as the Chinese ones here.
   if (url.pathname.startsWith("/api/site/en/")) url.pathname = url.pathname.replace("/api/site/en/", "/api/site/");
@@ -55,6 +68,38 @@ before(async () => {
   origin = web.origin;
 });
 after(() => web.stop());
+
+test("public pageviews require browser execution; automatic browsers and admin pages do not report", async () => {
+  const start = pageviewReports.length;
+  await fetch(origin + "/", { headers: { "user-agent": "curl/8.0" } });
+  await fetch(origin + "/admin", { headers: { "user-agent": "curl/8.0" } });
+  assert.equal(pageviewReports.length, start);
+  const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHROMIUM_CHANNEL });
+  try {
+    const automated = await browser.newPage();
+    await visit(automated, origin + "/");
+    assert.equal(await automated.evaluate(() => navigator.webdriver), true);
+    await automated.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(pageviewReports.length, start);
+    await automated.close();
+
+    // Browser test only: exercise the normal-user branch of the page's own webdriver check.
+    const normal = await browser.newPage({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/145.0.0.0 Safari/537.36" });
+    await normal.addInitScript(() => Object.defineProperty(navigator, "webdriver", { get: () => false }));
+    await visit(normal, origin + "/");
+    await pollFor(() => pageviewReports.length === start + 1, "first browser beacon");
+    assert.deepEqual(pageviewReports.at(-1), { path: "/", source: "/" });
+    await normal.reload();
+    await pollFor(() => pageviewReports.length === start + 2, "refresh browser beacon");
+    assert.deepEqual(pageviewReports.at(-1), { path: "/", source: "/" });
+    await normal.goto(origin + "/admin/login");
+    await normal.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(pageviewReports.length, start + 2);
+    await normal.close();
+  } finally {
+    await browser.close();
+  }
+});
 
 test("public route subsets produce the same complete navigation data; filters still differ", async () => {
   const answers = await Promise.all(["", "?_routes=root", "?_routes=routes%2Fhome", "?_routes=unknown"].map(async (query) => {
@@ -327,14 +372,14 @@ test("admin navigation lists module admin pages and links back to /admin", { ski
     if (url.pathname === "/api/admin/me") return { name: "Fixture admin", csrf: "fixture", dev: false };
     if (url.pathname === "/api/admin/page-access") return { name: "Fixture admin" };
     if (url.pathname === "/api/admin/nav-counts") return {};
-    if (url.pathname === "/api/admin/pageviews") return { day: "2026-10-04", today: 0, total: 0 };
+    if (url.pathname === "/api/admin/pageviews") return { day: "2026-10-04", todayPv: 45, todayUv: 23, totalPv: 123, totalUv: 67, legacyToday: 10, legacyTotal: 321, filtered: { bot: 12, invalid: 2, duplicate: 3, rateLimited: 1 } };
     if (url.pathname === "/api/admin/audit") return { rows: [], page: 1 };
     if (url.pathname === "/api/admin/growth/summary") {
       return {
         window: { days: 7, startDay: "2026-09-28", endDay: "2026-10-04", lastUpdatedAt: null },
         visits: { total: 0, firstVisit: 0, returning28d: 0, returningRate: 0 },
         funnel: { totalActions: 0, modalOpen: 0, qrWecomView: 0, qrWechatView: 0, qrTotalView: 0, copyBrief: 0, posterOpen: 0, itemCopy: 0, outboundOriginal: 0, trackerActions: 0, byAction: [] },
-        machine: { total: 0, rss: 0, mcp: 0, agentMd: 0, v1Api: 0, bySurface: [] },
+        machine: { total: 0, rss: 0, markdown: 0, v1Api: 0, bySurface: [] },
         channels: [], contentGroups: [], daily: [], rawRows: [],
       };
     }
@@ -356,6 +401,10 @@ test("admin navigation lists module admin pages and links back to /admin", { ski
     const audit = await fetch(`${srv.origin}/admin/audit`, { headers });
     assert.equal(audit.status, 200, srv.logs());
     const $main = cheerio.load(await audit.text());
+    assert.match($main("aside").text(), /今日 UV \/ PV\s*23 \/ 45/);
+    assert.match($main("aside").text(), /累计 UV \/ PV\s*67 \/ 123/);
+    assert.match($main("aside").text(), /今日过滤\s*18（Bot 12）/);
+    assert.match($main("aside").text(), /旧口径累计 PV\s*321/);
     const desktopNav = $main("aside nav");
     const mobileNav = $main("nav").filter((_, el) => $main(el).closest("aside").length === 0);
     assert.equal(desktopNav.find('a[href="/admin/sources"]').length, 1);
@@ -442,6 +491,28 @@ test("public routes turn upstream 503 into 503 instead of 500", async () => {
   }
 });
 
+test("the API proxy closes an unfinished upstream stream when the reader disconnects", { timeout: 10_000 }, async () => {
+  const api = createServer((_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.write("first chunk");
+  });
+  const closed = once(api, "connection").then(([socket]) => once(socket, "close"));
+  const server = await startWebServer(api);
+  try {
+    const controller = new AbortController();
+    const response = await fetch(server.origin + "/api/site/slow", { signal: controller.signal });
+    const reader = response.body!.getReader();
+    assert.equal(new TextDecoder().decode((await reader.read()).value), "first chunk");
+    controller.abort();
+    await Promise.race([closed, new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(new Error("upstream connection remained open")), 2_000);
+      timer.unref();
+    })]);
+  } finally {
+    await server.stop();
+  }
+});
+
 test("public navigation honors NAV.hidden, labels 我的收藏 consistently, and renders current about copy", async () => {
   const hidden = new Set<string>(NAV.hidden);
   const navApi = fakeApi((url) => {
@@ -520,7 +591,6 @@ test("public navigation honors NAV.hidden, labels 我的收藏 consistently, and
     assert.ok(aboutText.includes(ABOUT.steps.select));
     assert.ok(aboutText.includes(ABOUT.steps.publish));
     assert.doesNotMatch(aboutText, /热点榜就是从这里算出来的/);
-    assert.ok($about('main a[href="/agent"]').length >= 1, "about page links to /agent");
   } finally {
     await srv.stop();
   }

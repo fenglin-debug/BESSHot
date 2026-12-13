@@ -115,6 +115,9 @@ const bodyPublishedAt = new Date(Date.now() - 3600000);
 const presentationNames = ["blocked", "later"];
 let presentationMarkup = "<p>The <b>model</b> is available.</p>";
 const bodyServer = http.createServer((req, res) => {
+  if (req.url === "/quiet-feed") return res.end('<rss version="2.0"><channel><title>Quiet</title></channel></rss>');
+  if (req.url === "/bad-feed") return res.end("<html><body>Unexpected resource</body></html>");
+  if (req.url === "/unavailable-feed") { res.statusCode = 503; return res.end(); }
   if (req.url === "/presentation-feed") {
     res.setHeader("content-type", "application/rss+xml");
     return res.end(`<rss version="2.0"><channel><title>Fixture</title>${presentationNames.map(name => `<item><title>${name}</title><link>${bodyBase}/${name}</link><pubDate>${bodyPublishedAt.toUTCString()}</pubDate><content:encoded><![CDATA[${name === "blocked" ? presentationMarkup : "<p>A second article can still be collected.</p>"} ]]></content:encoded></item>`).join("")}</channel></rss>`);
@@ -126,6 +129,21 @@ const bodyServer = http.createServer((req, res) => {
 });
 await new Promise<void>((resolve) => bodyServer.listen(0, "127.0.0.1", resolve));
 const bodyBase = `http://127.0.0.1:${(bodyServer.address() as { port: number }).port}`;
+
+test("collection records quiet feeds, parsing errors and access errors as different outcomes", async () => {
+  for (const [path, status, outcome] of [
+    ["quiet-feed", "ok", "unchanged"],
+    ["bad-feed", "failed", "parse"],
+    ["unavailable-feed", "failed", "access"],
+  ] as const) {
+    const id = `${path}-${T}`;
+    await sql`INSERT INTO sources (id,name,kind,config) VALUES (${id},${id},'rss',${sql.json({ feedUrl: `${bodyBase}/${path}` })})`;
+    const result = await collectSource(id);
+    assert.deepEqual([result.status, result.outcome], [status, outcome]);
+    const [row] = await sql`SELECT status, detail->>'outcome' AS outcome FROM fetch_runs WHERE source_id = ${id}`;
+    assert.deepEqual({ ...row }, { status, outcome });
+  }
+});
 
 test("publication metadata recovery keeps a confirmed body and only fills an unconfirmed body", async () => {
   const sourceId = `body-preservation-${T}`;
@@ -594,11 +612,11 @@ test("a listing longer than a query's parameter limit is still deduplicated and 
   listing.items = [...Array<Item>(65_535).fill(known), tail];
   assert.ok(Buffer.byteLength(JSON.stringify(listing.items)) < 8 * 1024 * 1024, "the response stays within the 8 MiB limit");
   const result = await collectSource(id);
-  assert.deepEqual(result, { sourceId: id, status: "ok", found: 65_536, created: 1, revised: 0 });
+  assert.deepEqual(result, { sourceId: id, status: "ok", outcome: "updated", found: 65_536, created: 1, revised: 0 });
   assert.equal(await count(id), 2);
   assert.equal(await revisions(id), 2);
   assert.equal(await jobs(id), 2);
-  assert.deepEqual(await collectSource(id), { sourceId: id, status: "ok", found: 65_536, created: 0, revised: 0 });
+  assert.deepEqual(await collectSource(id), { sourceId: id, status: "ok", outcome: "unchanged", found: 65_536, created: 0, revised: 0 });
   assert.equal(await revisions(id), 2);
   assert.equal(await jobs(id), 2);
 });
@@ -624,7 +642,7 @@ test("with the first 60 known, the tail is still created and revised, and queued
   const [job] = await sql`SELECT name FROM pgboss.job WHERE data->>'articleId'=${tail!.id}`;
   assert.equal(job!.name, QUEUES.analyze);
   const beforeJobs = await jobs(id);
-  assert.deepEqual(await collectSource(id), { sourceId: id, status: "ok", found: 61, created: 0, revised: 0 });
+  assert.deepEqual(await collectSource(id), { sourceId: id, status: "ok", outcome: "unchanged", found: 61, created: 0, revised: 0 });
   assert.equal(await count(id), 61);
   assert.equal(await revisions(id), 62);
   assert.equal(await jobs(id), beforeJobs);
@@ -706,7 +724,7 @@ test("in the tail an alias of a known URL keeps the first record, and URL, categ
   assert.deepEqual([first.status, first.found, first.created, first.revised], ["ok", 66, 61, 0]);
   const [saved] = await sql`SELECT title,revision FROM articles WHERE url=${rows[0]!.url}`;
   assert.deepEqual([saved!.title, saved!.revision], [rows[0]!.title, 1]);
-  assert.deepEqual(await collectSource(id, { force: true }), { sourceId: id, status: "ok", found: 66, created: 0, revised: 0 });
+  assert.deepEqual(await collectSource(id, { force: true }), { sourceId: id, status: "ok", outcome: "unchanged", found: 66, created: 0, revised: 0 });
   assert.equal(await count(id), 61);
   assert.equal(await revisions(id), 61);
 });

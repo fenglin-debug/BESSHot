@@ -63,7 +63,7 @@ export async function loadGrowthSummary(days = 7, now = new Date()): Promise<Gro
       count,
       updated_at
     FROM growth_metrics_daily
-    WHERE day >= ${startDay}::date AND day <= ${endDay}::date
+    WHERE content_group <> 'agent' AND (category <> 'machine' OR action IN ('rss', 'markdown', 'v1_api')) AND day >= ${startDay}::date AND day <= ${endDay}::date
     ORDER BY day DESC, category ASC, channel ASC, content_group ASC, action ASC
   `;
 

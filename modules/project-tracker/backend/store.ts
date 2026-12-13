@@ -1,22 +1,12 @@
-// PostgreSQL read/write layer and Agent/MCP Markdown renderer for project-tracker.
-import { SITE } from "@aihot/site";
+// PostgreSQL read/write layer for project-tracker.
 import { audit, Conflict } from "@aihot/backend/audit";
 import { sql, type Db } from "@aihot/backend/db";
 import { sha256, stableJson } from "@aihot/backend/lib/ids";
-import { answer, NO_INTERNALS } from "@aihot/backend/publication/agent";
-import { siteUrl } from "@aihot/backend/publication/links";
 import {
   CAPACITY_SCOPE_KINDS,
-  REGION_META,
-  SCOPE_KIND_META,
-  STAGE_META,
-  TECH_META,
   TRACKER_DISCLAIMER,
   computeFacets,
   filterProjects,
-  formatDurationHours,
-  formatEnergyMwh,
-  formatPowerMw,
   isCapacityScopeKind,
   isTrackerRegion,
   isTrackerStage,
@@ -179,6 +169,14 @@ export async function getProjectBySlug(slug: string, db: Db = sql): Promise<Trac
   return row ? rowToProject(row) : null;
 }
 
+/** Serialize edits of the same slug, including two writers that both start before it exists. */
+function writeProject<T>(slug: string, write: (db: Db) => Promise<T>): Promise<T> {
+  return sql.begin(async tx => {
+    await tx`SELECT pg_advisory_xact_lock(hashtextextended(${'tracker.project:' + slug}, 0))`;
+    return write(tx);
+  }) as Promise<T>;
+}
+
 export async function createOrMergeProject(
   payload: TrackerProjectCreatePayload,
   opts: { actor: string; requestId?: string },
@@ -189,7 +187,7 @@ export async function createOrMergeProject(
     evidence: mergeEvidence([], incoming.evidence),
   };
 
-  return sql.begin(async (tx) => {
+  return writeProject(normalizedIncoming.slug, async (tx) => {
     const existing = await getProjectBySlug(normalizedIncoming.slug, tx);
     if (existing) {
       if (!mergeIfExists) {
@@ -259,12 +257,16 @@ export async function updateProject(
   patch: TrackerProjectPatchPayload,
   opts: { actor: string; requestId?: string },
 ): Promise<TrackerProject | null> {
-  return sql.begin(async (tx) => {
+  return writeProject(slug, async (tx) => {
     const existing = await getProjectBySlug(slug, tx);
     if (!existing) return null;
 
     const baseEvidence = patch.evidence !== undefined ? mergeEvidence([], patch.evidence) : existing.evidence;
     const nextEvidence = patch.appendEvidence ? mergeEvidence(baseEvidence, patch.appendEvidence) : baseEvidence;
+    const stage = patch.stage ?? existing.stage;
+    const scopeKind = patch.scopeKind ?? existing.scopeKind;
+    const capacityScope = patch.capacityScope ?? existing.capacityScope;
+    const sameScope = stage === existing.stage && scopeKind === existing.scopeKind && capacityScope === existing.capacityScope;
 
     const next: TrackerProjectInput = {
       slug: existing.slug,
@@ -273,16 +275,16 @@ export async function updateProject(
       country: patch.country ?? existing.country,
       ownerDeveloper: patch.ownerDeveloper !== undefined ? patch.ownerDeveloper : existing.ownerDeveloper,
       procurerRegulator: patch.procurerRegulator !== undefined ? patch.procurerRegulator : existing.procurerRegulator,
-      stage: patch.stage ?? existing.stage,
+      stage,
       techCategory: patch.techCategory ?? existing.techCategory,
       technology: patch.technology ?? existing.technology,
-      powerMw: patch.powerMw !== undefined ? patch.powerMw : existing.powerMw,
-      energyMwh: patch.energyMwh !== undefined ? patch.energyMwh : existing.energyMwh,
-      durationHours: patch.durationHours !== undefined ? patch.durationHours : existing.durationHours,
-      scopeKind: patch.scopeKind ?? existing.scopeKind,
-      capacityScope: patch.capacityScope ?? existing.capacityScope,
-      capacityConfirmed: patch.capacityConfirmed ?? existing.capacityConfirmed,
-      nextMilestone: patch.nextMilestone !== undefined ? patch.nextMilestone : existing.nextMilestone,
+      powerMw: patch.powerMw !== undefined ? patch.powerMw : sameScope ? existing.powerMw : null,
+      energyMwh: patch.energyMwh !== undefined ? patch.energyMwh : sameScope ? existing.energyMwh : null,
+      durationHours: patch.durationHours !== undefined ? patch.durationHours : sameScope ? existing.durationHours : null,
+      scopeKind,
+      capacityScope,
+      capacityConfirmed: patch.capacityConfirmed ?? (sameScope && existing.capacityConfirmed),
+      nextMilestone: patch.nextMilestone !== undefined ? patch.nextMilestone : sameScope ? existing.nextMilestone : null,
       evidence: nextEvidence,
       verifiedAt: patch.verifiedAt ?? existing.verifiedAt,
       notes: patch.notes !== undefined ? patch.notes : existing.notes,
@@ -325,7 +327,7 @@ export async function removeProject(
   slug: string,
   opts: { actor: string; reason?: string | null; requestId?: string },
 ): Promise<boolean> {
-  return sql.begin(async (tx) => {
+  return writeProject(slug, async (tx) => {
     const existing = await getProjectBySlug(slug, tx);
     if (!existing) return false;
     await tx`DELETE FROM tracker_projects WHERE slug = ${slug}`;
@@ -348,97 +350,4 @@ export async function trackerSitemapInfo(db: Db = sql): Promise<{ lastmod: Date 
     lastmod,
     revision: sha256(stableJson(rows.map((r) => [r.slug, r.verified_at, r.updated_at.toISOString()]))),
   };
-}
-
-/** Renders the structured project tracker list as an Agent/MCP Markdown answer. */
-export function renderTrackerAgentMarkdown(res: TrackerListResponse, limit = 20): string {
-  const trackerUrl = siteUrl("/tracker");
-  const filterParts = [
-    res.filters.region ? `区域=${REGION_META[res.filters.region].label.zh}` : null,
-    res.filters.stage ? `阶段=${STAGE_META[res.filters.stage].label.zh}` : null,
-    res.filters.tech ? `技术路线=${TECH_META[res.filters.tech].label.zh}` : null,
-    res.filters.q ? `关键词="${res.filters.q}"` : null,
-  ].filter(Boolean);
-
-  const title = filterParts.length
-    ? `${SITE.name} 海外储能项目与招标跟踪（${filterParts.join(" · ")}）`
-    : `${SITE.name} 海外储能项目与招标跟踪`;
-
-  const shown = res.projects.slice(0, limit);
-  if (shown.length === 0) {
-    return answer(
-      [
-        `# ${title}`,
-        "",
-        filterParts.length
-          ? `当前条件下暂无匹配的公开跟踪项目或招标记录。完整列表见 ${trackerUrl}。`
-          : `当前暂无公开跟踪的海外储能项目与招标记录。跟踪页地址：${trackerUrl}。`,
-      ],
-      null,
-      [
-        "如实告知用户当前没有匹配的记录，不要凭训练记忆编造项目容量、中标方或招标节点。",
-        "如需放宽范围，可去掉 region/stage/tech/q 筛选条件重新查询。",
-        NO_INTERNALS,
-      ],
-      "zh",
-    );
-  }
-
-  const s = res.summary;
-  const summaryLine = [
-    `共 ${s.totalProjects} 条去重项目/招标记录（已确认 ${s.confirmedCount} 条，计划/待确认 ${s.plannedOrPendingCount} 条）`,
-    s.powerDisclosedCount > 0
-      ? `披露功率合计 ${formatPowerMw(s.totalPowerMw)}（其中已确认 ${formatPowerMw(s.confirmedPowerMw)}，${s.powerDisclosedCount}/${s.totalProjects} 条披露 MW）`
-      : "暂无披露功率数据",
-    s.energyDisclosedCount > 0
-      ? `披露容量合计 ${formatEnergyMwh(s.totalEnergyMwh)}（${s.energyDisclosedCount}/${s.totalProjects} 条披露 MWh）`
-      : "暂无披露 MWh 数据",
-    s.latestVerifiedAt ? `最近核验日 ${s.latestVerifiedAt}` : null,
-  ]
-    .filter(Boolean)
-    .join("；");
-
-  const lines = shown.flatMap((p, idx) => {
-    const capacityParts = [
-      `功率 ${formatPowerMw(p.powerMw)}`,
-      `容量 ${formatEnergyMwh(p.energyMwh)}`,
-      `时长 ${formatDurationHours(p.durationHours)}`,
-    ].join(" / ");
-    const evidenceLines = p.evidence.map(
-      (ev) => `   - 证据：${ev.source ? `${ev.source} — ` : ""}[${ev.title.replace(/([[\]])/g, "\\$1")}](${ev.url})${ev.publishedAt ? `（${ev.publishedAt}）` : ""}`,
-    );
-    return [
-      `${idx + 1}. **${p.name}**（slug: \`${p.slug}\`）`,
-      `   - 区域与国家：${REGION_META[p.region].label.zh} · ${p.country}`,
-      `   - 机会阶段：${STAGE_META[p.stage].label.zh}（\`${p.stage}\`）`,
-      `   - 技术路线：${TECH_META[p.techCategory].label.zh} — ${p.technology}`,
-      `   - 规模：${capacityParts}`,
-      `   - 容量口径与确认：${SCOPE_KIND_META[p.scopeKind].label.zh}｜${p.capacityConfirmed ? "已确认" : "计划/待最终确认"} — ${p.capacityScope}`,
-      `   - 业主/开发商：${p.ownerDeveloper ?? "未披露"}`,
-      `   - 采购/监管方：${p.procurerRegulator ?? "未披露"}`,
-      `   - 下一个公开节点：${p.nextMilestone ?? "未披露"}`,
-      `   - 最后核验日：${p.verifiedAt}`,
-      ...(p.notes ? [`   - 口径备注：${p.notes}`] : []),
-      ...evidenceLines,
-      "",
-    ];
-  });
-
-  return answer(
-    [
-      `# ${title}`,
-      "",
-      `${summaryLine}。`,
-      `口径说明：${res.disclaimer}`,
-      `网页查看与筛选：${trackerUrl}`,
-    ],
-    lines,
-    [
-      "回答时务必区分项目的机会阶段（例如「政策支持入选」与「设备询价」「开发商中标」「并网投运」不可混为一谈）。",
-      "引用规模数据时说明容量口径（组合合计 vs 单体项目）与是否已确认；原文未披露的 MWh、业主或采购方请直接说明「未披露」，切勿推算编造。",
-      `引用项目记录时附上 ${SITE.name} 跟踪页链接（${trackerUrl}）及原始公开证据链接。`,
-      NO_INTERNALS,
-    ],
-    "zh",
-  );
 }

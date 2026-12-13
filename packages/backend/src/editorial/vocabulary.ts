@@ -1,11 +1,11 @@
 // Tag normalization and company identity over the industry pack's vocabulary (industry/taxonomy.ts),
 // which the topics (industry/topics.json) are built on.
-import { CATEGORIES, CATEGORY_TAGS, ENTITIES, ENTITY_TAGS, REGION_TAGS, RELEASE, TAG_SYNONYMS, TOPIC_TAGS } from "@aihot/industry/taxonomy";
+import { CATEGORIES, CATEGORY_TAGS, ENTITIES, ENTITY_TAGS, FACET_TAGS, REGION_TAGS, RELEASE, TAG_SYNONYMS, TOPIC_TAGS } from "@aihot/industry/taxonomy";
 
 export { CATEGORY_TAGS, ENTITIES, ENTITY_TAGS, ITEM_TYPES, REGION_TAGS, TOPIC_TAGS } from "@aihot/industry/taxonomy";
 
 const REGION_TAG_SET = new Set<string>(REGION_TAGS);
-const ALLOWED_TAGS = new Set<string>([...CATEGORY_TAGS, ...TOPIC_TAGS, ...REGION_TAGS, ...ENTITY_TAGS]);
+const ALLOWED_TAGS = new Set<string>([...CATEGORY_TAGS, ...TOPIC_TAGS, ...REGION_TAGS, ...ENTITY_TAGS, ...FACET_TAGS]);
 
 /**
  * Known tags only, synonyms mapped, duplicates dropped, at most six; the category tag goes first, and a

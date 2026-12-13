@@ -57,8 +57,9 @@ export async function sendToChat(chatId: string, msgType: "text" | "post" | "int
     signal: AbortSignal.timeout(20_000),
   });
   const json = (await res.json()) as { code: number; data?: { message_id: string }; msg?: string };
-  if (json.code !== 0) throw new Error(`feishu send: ${json.msg}`);
-  return json.data?.message_id ?? "";
+  if (!res.ok || json.code !== 0) throw new Error(`feishu send: ${json.msg || `HTTP ${res.status}`}`);
+  if (!json.data?.message_id) throw new Error("feishu send: response did not confirm a message ID");
+  return json.data.message_id;
 }
 
 /**

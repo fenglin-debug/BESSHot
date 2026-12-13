@@ -4,7 +4,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { readingApi, READER_LANGUAGES } from "@aihot/contracts/english";
 import type { Locale } from "@aihot/contracts/i18n";
-import { ARTICLE_ID_PATTERN, isCategoryKey, isChannelKey, isRegionFilterKey, type CategoryKey, type RegionFilterKey } from "@aihot/contracts/taxonomy";
+import { ARTICLE_ID_PATTERN, isCategoryKey, isChannelKey, isFeedFacetKey, isRegionFilterKey, type CategoryKey, type RegionFilterKey } from "@aihot/contracts/taxonomy";
 import { isReportKey, isReportKind, type ReportIndexResponse, type ReportLatestPage, type ReportNavigationResponse } from "@aihot/contracts/reports";
 import type { SearchSuggestions, SiteContact, TimelineFilters } from "@aihot/contracts/site";
 import { monthRange } from "@aihot/contracts/time";
@@ -19,14 +19,14 @@ import { hotSearchLinks, loadHotStrip } from "@aihot/backend/publication/hot";
 import { loadChangelog, siteMeta } from "@aihot/backend/site/meta";
 import { loadContact, loadMakerAvatar } from "@aihot/backend/site/contact";
 import { loadSiteStats } from "@aihot/backend/site/stats";
-import { recordPageview } from "@aihot/backend/site/pageviews";
 import { itemAvailability } from "@aihot/backend/publication/availability";
 import { listTopicSummaries, loadTopicPage, topicBrowseLinks } from "@aihot/backend/publication/topics";
 import * as english from "@aihot/backend/publication/english";
 import { registerFeedback } from "./feedback.ts";
 import { loadHot, loadStoryDetail, resolveStory } from "@aihot/backend/publication/stories";
 import { listReports, loadReport, reportNavigation, loadReportNavigation, loadReportMonth } from "@aihot/backend/publication/reports";
-import { clampedInt, clientIp, looseQuery, QueryError, sendJsonWithEtag, sendProblem } from "../http/respond.ts";
+import { clampedInt, looseQuery, QueryError, sendJsonWithEtag, sendProblem } from "../http/respond.ts";
+import { registerPageviews } from "./pageviews.ts";
 
 type Handler = (req: FastifyRequest, reply: FastifyReply) => Promise<unknown>;
 
@@ -57,7 +57,11 @@ function parseFilters(q: Record<string, string>): TimelineFilters {
   const tag = q.tag?.trim() ? q.tag.trim().slice(0, 60) : null;
   const region = q.region ?? null;
   if (region !== null && !isRegionFilterKey(region)) throw new BadRequest("invalid region");
-  return { channel, category: category as CategoryKey | null, tag, region: region as RegionFilterKey | null };
+  const tech = q.tech ?? null;
+  const role = q.role ?? null;
+  if (tech !== null && !isFeedFacetKey("tech", tech)) throw new BadRequest("invalid technology");
+  if (role !== null && !isFeedFacetKey("role", role)) throw new BadRequest("invalid business role");
+  return { channel, category: category as CategoryKey | null, tag, region: region as RegionFilterKey | null, tech, role };
 }
 
 
@@ -73,6 +77,7 @@ export function registerSite(app: FastifyInstance) {
   }));
 
   registerFeedback(app);
+  registerPageviews(app);
 
   for (const lang of READER_LANGUAGES) registerReading(app, lang, readingApi("", lang));
 
@@ -106,7 +111,7 @@ function registerReading(app: FastifyInstance, lang: Locale, base: string) {
     const q = looseQuery(req);
     const filters = parseFilters(q);
     const limit = clampedInt(q.limit, 1, 40, 20);
-    const unfiltered = filters.channel === "all" && !filters.category && !filters.tag && !filters.region && !q.cursor;
+    const unfiltered = filters.channel === "all" && !filters.category && !filters.tag && !filters.region && !filters.tech && !filters.role && !q.cursor;
     const [data, hot] = await Promise.all([
       loadTimeline({ ...filters, cursor: q.cursor || null, limit }),
       unfiltered ? loadHotStrip() : null,
@@ -165,23 +170,6 @@ function registerReading(app: FastifyInstance, lang: Locale, base: string) {
   app.get(`${base}/stats`, siteHandler(async (req, reply) => {
     return send(req, reply, await loadSiteStats(), english.stats, { etagPrefix: "stats", cacheControl: "public, max-age=300, s-maxage=300" });
   }));
-
-  if (!en) {
-    // One increment per public page open. Rate-limited per client so a loop cannot fill the table;
-    // excess hits still return 204 so the page does not retry. Nothing about the visitor is stored.
-    const pageviewHits = new Map<string, number[]>();
-    app.post("/api/site/pageview", async (req, reply) => {
-      reply.header("Cache-Control", "no-store");
-      const now = Date.now();
-      if (pageviewHits.size > 20_000) pageviewHits.clear();
-      const ip = clientIp(req) || "unknown";
-      const recent = (pageviewHits.get(ip) ?? []).filter((t) => now - t < 60_000);
-      recent.push(now);
-      pageviewHits.set(ip, recent);
-      if (recent.length <= 60) await recordPageview();
-      return reply.code(204).send();
-    });
-  }
 
   app.get(`${base}/topics`, siteHandler(async (req, reply) => {
     return send(req, reply, await listTopicSummaries(), english.topics, { etagPrefix: "topics", cacheControl: "public, max-age=300, s-maxage=300" });

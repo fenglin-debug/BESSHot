@@ -35,7 +35,6 @@ const CONTENT_GROUP_LABELS: Record<ContentGroup, Text> = {
   topic: L("主题页", "Topic"),
   tracker: L("项目跟踪", "Tracker"),
   about: L("关于页", "About"),
-  agent: L("Agent 接入", "Agent"),
   all: L("全部动态", "All News"),
   hot: L("热点榜", "Trending"),
   other: L("其他页面", "Other"),
@@ -55,8 +54,7 @@ const ACTION_LABELS: Record<string, Text> = {
 
 const MACHINE_LABELS: Record<string, Text> = {
   rss: L("RSS 订阅", "RSS Feeds"),
-  mcp: L("MCP 工具调用", "MCP Calls"),
-  agent_md: L("Agent Markdown / llms.txt", "Agent Markdown / llms.txt"),
+  markdown: L("文章 Markdown", "Article Markdown"),
   v1_api: L("公开 API v1", "Public API v1"),
 };
 
@@ -128,7 +126,7 @@ export default function GrowthAdminPage({ loaderData: summary }: { loaderData: G
       {/* Section 1: Anonymous Human Visits */}
       <section className="mb-6">
         <h2 className="mb-2.5 text-ui-body-sm font-semibold text-ink">
-          {t("一、匿名人类访问（不含 RSS / MCP / API）", "1. Anonymous Human Visits (Excludes RSS / MCP / API)")}
+          {t("一、匿名人类访问（不含 RSS / API）", "1. Anonymous Human Visits (Excludes RSS / API)")}
         </h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Stat
@@ -198,11 +196,11 @@ export default function GrowthAdminPage({ loaderData: summary }: { loaderData: G
         <h2 className="mb-2.5 text-ui-body-sm font-semibold text-ink">
           {t("三、机器与程序出口（单独统计）", "3. Machine Exits (Isolated)")}
         </h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Stat
             label={t("机器出口合计", "Total Machine Exits")}
             value={num(summary.machine.total)}
-            hint={t("RSS + MCP + Agent + API v1", "RSS + MCP + Agent + API v1")}
+            hint={t("RSS + Markdown + API v1", "RSS + Markdown + API v1")}
           />
           <Stat
             label={t("RSS 请求", "RSS Requests")}
@@ -210,14 +208,9 @@ export default function GrowthAdminPage({ loaderData: summary }: { loaderData: G
             hint={t("/feed*.xml 订阅拉取", "/feed*.xml feed pulls")}
           />
           <Stat
-            label={t("MCP 调用", "MCP Calls")}
-            value={num(summary.machine.mcp)}
-            hint={t("/api/mcp 工具调用", "/api/mcp tool calls")}
-          />
-          <Stat
-            label={t("Agent Markdown", "Agent Markdown")}
-            value={num(summary.machine.agentMd)}
-            hint={t("/api/v1/agent* 与 llms.txt", "/api/v1/agent* & llms.txt")}
+            label={t("文章 Markdown", "Article Markdown")}
+            value={num(summary.machine.markdown)}
+            hint={t("详情页 Markdown 导出", "Article Markdown export")}
           />
           <Stat
             label={t("公开 API v1", "Public API v1")}
@@ -364,8 +357,7 @@ export default function GrowthAdminPage({ loaderData: summary }: { loaderData: G
             { key: "cb", label: t("简报", "Brief"), align: "right", render: (d) => num(d.copyBrief) },
             { key: "ob", label: t("外链", "Outbound"), align: "right", render: (d) => num(d.outbound) },
             { key: "rss", label: "RSS", align: "right", render: (d) => num(d.rss) },
-            { key: "mcp", label: "MCP", align: "right", render: (d) => num(d.mcp) },
-            { key: "api", label: "Agent/API", align: "right", render: (d) => num(d.agentMd + d.v1Api) },
+            { key: "api", label: "Markdown/API", align: "right", render: (d) => num(d.markdown + d.v1Api) },
           ]}
         />
       </Card>

@@ -68,7 +68,7 @@ after(async () => {
 test("a post that links an X Article waits for extraction, which brings the article in as a new revision", async () => {
   assert.equal((await collectXShard(`editorial:test-${T}`, [SOURCE])).status, "ok");
   const id = await idOf(WITH_ARTICLE);
-  const [queued] = await sql<{ name: string }[]>`SELECT name FROM pgboss.job WHERE singleton_key = ${id} ORDER BY created_on DESC LIMIT 1`;
+  const [queued] = await sql<{ name: string }[]>`SELECT name FROM pgboss.job WHERE data->>'articleId' = ${id} ORDER BY created_on DESC LIMIT 1`;
   assert.equal(queued?.name, "content.extract-body", "the article comes before judging");
 
   assert.equal(await extractArticleBody(id), "ok");
@@ -122,7 +122,7 @@ test("a post a module reads (sources.uses) has its X Article fetched while it is
   const queuedFor = async (sourceId: string, tweetId: string) => {
     const { articleId } = await upsertMaterial({ ...tweetToCandidate(post(tweetId, "999")), sourceId, via: "fetch" });
     await queueProcessing(articleId);
-    return (await sql<{ name: string }[]>`SELECT name FROM pgboss.job WHERE singleton_key = ${articleId} ORDER BY created_on DESC LIMIT 1`)[0]?.name;
+    return (await sql<{ name: string }[]>`SELECT name FROM pgboss.job WHERE data->>'articleId' = ${articleId} ORDER BY created_on DESC LIMIT 1`)[0]?.name;
   };
   assert.equal(await queuedFor(used, String(BASE + 10n)), QUEUES.extractBody);
   assert.equal(await queuedFor(unused, String(BASE + 11n)), QUEUES.groupSignal);

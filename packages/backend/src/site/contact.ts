@@ -34,7 +34,7 @@ const DEFAULTS: ContactSettings = { wechatQr: packCode("wechat"), feishuQr: pack
 function normalizeContactQr(slot: "wechat" | "feishu", value: string | null | undefined): string | null {
   if (value === undefined) return DEFAULTS[`${slot}Qr`];
   if (value === null) return null;
-  const legacy = /^\/contact\/(wechat|feishu)\.(png|jpe?g|webp)$/.exec(value);
+  const legacy = /^\/contact\/(?:qr-)?(wechat|feishu)(?:-[0-9a-f]{8})?\.(png|jpe?g|webp)$/.exec(value);
   if (legacy && legacy[1] === slot) {
     const file = value.slice("/contact/".length);
     if (!existsSync(path.join(config.dataDir, "uploads", file)) && !existsSync(path.join(PACK_CODES, file))) {
@@ -61,6 +61,8 @@ export async function saveContact(next: ContactSettings, actor: string): Promise
 
 /** The maker's avatar at 400px through the image proxy, or a packed contact/avatar.* file. */
 export async function loadMakerAvatar(): Promise<string | null> {
+  const packed = existsSync(PACK_CODES) ? readdirSync(PACK_CODES).sort().find((f) => /^avatar\.(png|jpe?g|webp)$/.test(f)) : undefined;
+  if (packed) return `/contact/${packed}`;
   const sourceId = ABOUT.maker?.avatarSourceId;
   if (sourceId) {
     const [row] = await sql<{ icon_url: string | null }[]>`SELECT icon_url FROM sources WHERE id = ${sourceId}`;

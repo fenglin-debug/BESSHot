@@ -1,17 +1,22 @@
+import { normalizeRegionFilter } from "@aihot/contracts/taxonomy";
+import { poolCoverageKey } from "./coverage-key.ts";
 // Public pool (/all) with numeric pages, and search in its two orderings.
 import type { PoolResponse, TimelineFilters } from "@aihot/contracts/site";
-import { beijingDate, beijingMidnight } from "@aihot/contracts/time";
+import { normalizeCountry } from "@aihot/industry/countries";
+import { findCardTagRule, UNCLASSIFIED_CARD_TAG } from "@aihot/contracts/card-tags";
+import { clusterSameDayEvents } from "@aihot/contracts/dedup";
+import { BEIJING_TIMEZONE, beijingDate, beijingMidnight } from "@aihot/contracts/time";
 import { one, sql, type Db } from "../db.ts";
-import { cachedByKey, sharedSearch } from "../lib/cache.ts";
+import { sharedSearch } from "../lib/cache.ts";
 import {
-  categoryCondition, channelCondition, ITEM_COLUMNS, ITEM_FROM, regionCondition, seatHolders, tagCondition, toFeedItemSummary,
+  categoryCondition, channelCondition, facetCondition, ITEM_COLUMNS, ITEM_FROM, regionCondition, seatHolders, tagCondition, toFeedItemSummary,
   type ItemRow,
 } from "./items.ts";
 import { browsedCondition, listedCondition } from "./scope.ts";
 import { searchPoolIds } from "./search-index.ts";
 import { tagTopics, TOPICS } from "./topics.ts";
 
-export const POOL_PAGE_SIZE = 40;
+export const POOL_PAGE_SIZE = 20;
 export const POOL_MAX_PAGES = 50;
 
 export class SearchBusyError extends Error {
@@ -84,16 +89,6 @@ function queryEntityTag(q: string): string | null {
   return topic ? `entity:${topic.entityId}` : null;
 }
 
-/** The listed items under the filters, up to the pages the pool offers. */
-async function listedCount(f: TimelineFilters, now: Date): Promise<number> {
-  return Number(one(await sql<{ n: number }[]>`
-    SELECT count(*) AS n FROM (SELECT 1 FROM publications p WHERE ${browsedCondition(now)}
-      ${channelCondition(f.channel)} ${categoryCondition(f.category)} ${tagCondition(f.tag)} ${regionCondition(f.region)} LIMIT ${POOL_MAX_PAGES * POOL_PAGE_SIZE}) t`).n);
-}
-
-/** Without a search the total only sets the page count: it is reused for 30 seconds per filter. */
-const poolTotal = cachedByKey((f: TimelineFilters) => JSON.stringify([f.channel, f.category, f.tag, f.region ?? null]), (f) => listedCount(f, new Date()), { freshMs: 30_000, maxStaleMs: 30_000, maxKeys: 200 });
-
 export interface PoolQuery extends TimelineFilters {
   q?: string | null;
   tab?: "time" | "relevance";
@@ -103,7 +98,7 @@ export interface PoolQuery extends TimelineFilters {
 
 // Identical searches share their read before taking search capacity.
 const searchPool = sharedSearch(
-  (q: PoolQuery) => JSON.stringify([q.channel, q.category, q.tag, q.region ?? null, q.q, q.tab, q.page]),
+  (q: PoolQuery) => JSON.stringify([q.channel, q.category, q.tag, q.region ?? null, q.tech ?? null, q.role ?? null, q.q, q.tab, q.page]),
   queryPool, (q) => !!q.q?.trim(),
 );
 
@@ -117,34 +112,64 @@ async function queryPool(query: PoolQuery, now: Date): Promise<PoolResponse> {
   const tab = q && query.tab === "relevance" ? "relevance" : "time";
   const terms = q ? searchTerms(q) : [];
   const entityTag = q ? queryEntityTag(q) : null;
-  const filters = sql`${channelCondition(query.channel)} ${categoryCondition(query.category)} ${tagCondition(query.tag)} ${regionCondition(query.region)}`;
+  const facets = sql`${regionCondition(query.region)} ${facetCondition("tech", query.tech)} ${facetCondition("role", query.role)}`;
+  const filters = sql`${channelCondition(query.channel)} ${categoryCondition(query.category)} ${tagCondition(query.tag)} ${facets}`;
+  const checkTagInSql = Boolean(query.tag && (query.tag === UNCLASSIFIED_CARD_TAG || normalizeCountry(query.tag) || normalizeRegionFilter(query.tag) || findCardTagRule(query.tag)));
+  const checkFacetsInSql = Boolean(query.tech || query.role || query.region || checkTagInSql);
+  const searchFacetSql = checkTagInSql ? sql`${facets} ${tagCondition(query.tag)}` : facets;
   const offset = (page - 1) * POOL_PAGE_SIZE;
   const cap = POOL_MAX_PAGES * POOL_PAGE_SIZE;
+  const today = beijingDate(now);
+  const freshness = sql`(SELECT max(p.updated_at) FROM publications p WHERE p.eligible)`;
 
-  const run = async (db: Db) => {
+  type Metadata = { today_count: number; updated_at: Date | null; day_counts?: Record<string, number> };
+  type PageRows = { rows: ItemRow[]; groups: string[][]; total: number; meta?: Metadata };
+
+  const run = async (db: Db): Promise<PageRows> => {
     if (!q || terms.length === 0) {
-      // Page ids from the timeline index first, then the joins for those rows only.
-      const rows = await db<ItemRow[]>`
-        WITH page AS (
-          SELECT p.article_id FROM publications p WHERE ${browsedCondition(now)} ${filters}
-          ORDER BY p.timeline_at DESC, p.article_id DESC LIMIT ${POOL_PAGE_SIZE} OFFSET ${offset})
-        SELECT ${ITEM_COLUMNS} ${ITEM_FROM} WHERE p.article_id IN (SELECT article_id FROM page)
-        ORDER BY p.timeline_at DESC, p.article_id DESC`;
-      // A fixed clock (tests, replays) never shares cached totals.
-      return { rows, total: query.now ? await listedCount(query, now) : await poolTotal(query) };
+      // All counts and page keys use one snapshot. Collect member arrays only for this page.
+      const meta = one(await db<(Metadata & { groups: string[][]; total: number })[]>`
+        WITH candidates AS MATERIALIZED (
+          SELECT p.article_id, p.timeline_at, ${poolCoverageKey()} AS group_key
+          FROM publications p WHERE ${browsedCondition(now)} ${filters}
+        ), events AS MATERIALIZED (
+          SELECT group_key, max(timeline_at) AS latest_at FROM candidates GROUP BY group_key
+        ), page AS (
+          SELECT group_key, latest_at FROM events ORDER BY latest_at DESC, group_key DESC
+          LIMIT ${POOL_PAGE_SIZE} OFFSET ${offset}
+        ), page_members AS (
+          SELECT page.group_key, page.latest_at,
+            array_agg(c.article_id ORDER BY c.timeline_at DESC, c.article_id DESC) AS ids
+          FROM page JOIN candidates c USING (group_key) GROUP BY page.group_key, page.latest_at
+        ), days AS (
+          SELECT (latest_at AT TIME ZONE ${BEIJING_TIMEZONE})::date AS day, count(*) AS n
+          FROM events GROUP BY day
+        )
+        SELECT (SELECT coalesce(jsonb_agg(ids ORDER BY latest_at DESC, group_key DESC), '[]'::jsonb) FROM page_members) AS groups,
+          least(coalesce(sum(n), 0), ${cap})::int AS total,
+          coalesce(sum(n) FILTER (WHERE day >= ${today}::date), 0)::int AS today_count,
+          jsonb_object_agg(day::text, n) AS day_counts,
+          ${freshness} AS updated_at
+        FROM days`);
+      const groups = meta.groups;
+      const ids = groups.flat();
+      const rows = ids.length ? await db<ItemRow[]>`SELECT ${ITEM_COLUMNS} ${ITEM_FROM}
+        WHERE p.article_id = ANY(${ids}::text[]) AND ${browsedCondition(now)} ${filters}` : [];
+      return { rows, groups, total: meta.total, meta };
     }
 
-    const { ids, total } = await searchPoolIds(db, {
+    const { ids, groups, total } = await searchPoolIds(db, {
       terms,
       entityTag,
       tab,
-      filters: { channel: query.channel, category: query.category, tag: query.tag, region: query.region ?? null },
+      filters: { channel: query.channel, category: query.category, tag: checkTagInSql ? null : query.tag, region: checkFacetsInSql ? null : query.region },
+      facetSql: checkFacetsInSql ? searchFacetSql : undefined,
       now,
       offset,
       limit: POOL_PAGE_SIZE,
       cap,
     });
-    if (ids.length === 0) return { rows: [] as ItemRow[], total };
+    if (ids.length === 0) return { rows: [] as ItemRow[], groups, total };
     const hydrated = await db<ItemRow[]>`
       SELECT ${ITEM_COLUMNS} ${ITEM_FROM} WHERE p.article_id = ANY(${ids}::text[]) AND ${listedCondition(now)} ${filters}`;
     const byId = new Map(hydrated.map((r) => [r.id, r]));
@@ -152,26 +177,49 @@ async function queryPool(query: PoolQuery, now: Date): Promise<PoolResponse> {
       const row = byId.get(id);
       return row ? [row] : [];
     });
-    return { rows, total };
+    return { rows, groups, total };
   };
 
-  const { rows, total } = q ? await withSearchCapacity(run) : await run(sql);
-  const today = beijingDate(now);
-  const meta = one(await sql<{ today_count: number; updated_at: Date | null }[]>`
-    SELECT (SELECT count(*) FROM publications p
-      WHERE ${browsedCondition(now)} AND p.timeline_at >= ${beijingMidnight(today)} ${filters}) AS today_count,
-      (SELECT max(p.updated_at) FROM publications p WHERE p.eligible) AS updated_at`);
+  const { rows, groups, total, meta: browseMeta } = q ? await withSearchCapacity(run) : await run(sql);
+  const meta = browseMeta ?? one(await sql<Metadata[]>`
+    SELECT (SELECT count(*) FROM (SELECT DISTINCT ${poolCoverageKey()} FROM publications p
+      WHERE ${browsedCondition(now)} AND p.timeline_at >= ${beijingMidnight(today)} ${filters}) grouped_today) AS today_count,
+      ${freshness} AS updated_at`);
 
   const holders = await seatHolders(rows, now);
-  const items = rows.map((r) => (holders.has(r.id) ? { ...toFeedItemSummary(r), reason: null, sameEvent: holders.get(r.id)! } : toFeedItemSummary(r)));
+  const rawItems = rows.map((r) => ({
+    row: r,
+    summary: holders.has(r.id) ? { ...toFeedItemSummary(r), reason: null, sameEvent: holders.get(r.id)! } : toFeedItemSummary(r),
+  }));
+  const byId = new Map(rawItems.map(r => [r.row.id, r]));
+  const clusters = groups.flatMap(ids => clusterSameDayEvents(ids.flatMap(id => byId.get(id) ?? []), (entry) => ({
+    id: entry.row.id,
+    day: beijingDate(entry.row.timeline_at),
+    title: entry.summary.title,
+    summary: entry.summary.summary,
+    sourceName: entry.summary.source.name,
+    factId: entry.row.fact_id, coverageKey: entry.row.coverage_key, originalTitle: entry.row.original_title,
+    score: entry.summary.score,
+    selected: entry.summary.selected,
+  })));
+  const items = clusters.map(({ primary, related }) =>
+    related.length > 0
+      ? {
+          ...primary.summary,
+          timelineAt: new Date(Math.max(primary.row.timeline_at.getTime(), ...related.map(r => r.row.timeline_at.getTime()))).toISOString(),
+          relatedReports: related.map((r) => ({ id: r.summary.id, title: r.summary.title, source: r.summary.source, project: r.summary.project })),
+        }
+      : primary.summary,
+  );
+  const dayCounts = q || !items.length ? undefined : meta.day_counts;
   return {
-    filters: { channel: query.channel, category: query.category, tag: query.tag, region: query.region ?? null, q, tab },
+    filters: { channel: query.channel, category: query.category, tag: query.tag, region: query.region ?? null, tech: query.tech ?? null, role: query.role ?? null, q, tab },
     items,
     tagTopics: tagTopics([...new Set(items.flatMap((i) => i.tags))]),
     page,
     pageCount: Math.min(POOL_MAX_PAGES, Math.max(1, Math.ceil(total / POOL_PAGE_SIZE))),
     total,
-    todayCount: Number(meta.today_count),
+    todayCount: Number(meta.today_count), dayCounts,
     freshness: (meta.updated_at ?? now).toISOString(),
   };
 }

@@ -55,7 +55,7 @@ export function BackToTop() {
     let frame = 0;
     const update = () => {
       frame = 0;
-      setShown(window.scrollY > window.innerHeight * 1.2);
+      setShown(window.scrollY > 600);
     };
     const onScroll = () => {
       if (!frame) frame = requestAnimationFrame(update);

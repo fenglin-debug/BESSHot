@@ -249,6 +249,34 @@ test("concurrent distinct requests cannot both spend the last service budget slo
   assert.equal(attempts!.count, 1, "the refused request must not reserve another paid attempt");
 });
 
+test("budget retry time respects the last blocking window and a limit lowered during it", async () => {
+  const service = `invariant-budget-due-${tag()}`;
+  await sql`INSERT INTO budgets (service, per_minute, per_hour, per_day) VALUES (${service}, 10, 10, 10)`;
+  let sent = 0;
+  const send = async () => { sent++; return { response: { ok: true } }; };
+  for (const age of [50, 35, 10]) {
+    const attempt = await paidRequest({ service, purpose: "invariant_test", identity: age }, send);
+    await sql`UPDATE receipt_attempts SET started_at = statement_timestamp() - make_interval(secs => ${age})
+      WHERE receipt_id = ${attempt.receiptId}`;
+  }
+  const next = { service, purpose: "invariant_test", identity: "next" };
+  await sql`UPDATE budgets SET per_minute = 2 WHERE service = ${service}`;
+  await assert.rejects(paidRequest(next, send), (error: unknown) => {
+    assert.ok(error instanceof BudgetExceededError);
+    assert.match(error.message, /minute/);
+    assert.ok(error.retryAfterSeconds >= 22 && error.retryAfterSeconds <= 25, String(error.retryAfterSeconds));
+    return true;
+  });
+  await sql`UPDATE budgets SET per_hour = 3 WHERE service = ${service}`;
+  await assert.rejects(paidRequest(next, send), (error: unknown) => {
+    assert.ok(error instanceof BudgetExceededError);
+    assert.match(error.message, /hour/);
+    assert.ok(error.retryAfterSeconds >= 3547 && error.retryAfterSeconds <= 3550, String(error.retryAfterSeconds));
+    return true;
+  });
+  assert.equal(sent, 3);
+});
+
 // Failure modes: checking only the shortest window loses sustained-spend limits; counting expired
 // attempts never restores the allowance. Exercise each longer window without exhausting the others.
 for (const window of [

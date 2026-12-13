@@ -1,6 +1,8 @@
 // Fastify HTTP endpoints for anonymous growth event ingestion and admin-only summary reads.
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { browserReportPath, isBotUserAgent } from "@aihot/contracts/pageviews";
+import { config } from "@aihot/backend/config";
 import { clampedInt, clientIp, sendProblem } from "@aihot/api/http/respond";
 import { adminPageHandler } from "@aihot/api/routes/admin-auth";
 import type { GrowthAggregator } from "../backend/aggregator.ts";
@@ -97,6 +99,8 @@ export function registerGrowthRoutes(app: FastifyInstance, deps: GrowthRouteDeps
 
   app.post("/api/growth/event", { bodyLimit: 4096 }, async (req, reply) => {
     reply.header("Cache-Control", "no-store");
+    // Machine exit counts are recorded separately; automated browser reports are not human growth events.
+    if (isBotUserAgent(req.headers["user-agent"]) || !browserReportPath(req.headers, config.siteUrl)) return reply.code(204).send();
     if (!limiter.allow(clientIp(req))) {
       return sendProblem(req, reply, {
         status: 429,

@@ -95,7 +95,9 @@ test("empty older gaps cannot starve a later daily, weekly or monthly, and failu
   await sql`INSERT INTO reports (kind, key, window_start, window_end, content, generated_at)
     VALUES ('daily', '2024-01-23', now(), now(), ${sql.json({ sections: [{ label: "行业动态", items: [{ itemId: early, title: early }] }] })}, now())`;
   await item("2024-02-02");
-  await assert.rejects(composeDueReports(editionAt("daily", "2024-02-02", 3600)), /reports:/);
+  const run = await composeDueReports(editionAt("daily", "2024-02-02", 3600));
+  assert.deepEqual(run.failed, []);
+  assert.ok(run.waitingForReview.includes("daily:2024-01-24"));
   for (const [kind, key] of [["daily", "2024-02-02"], ["weekly", "2024-W04"], ["monthly", "2024-01"]]) {
     assert.ok(await report(kind!, key!), `${kind} ${key} was recovered past the empty gaps`);
   }
@@ -116,16 +118,19 @@ test("a complete quiet week is skipped on later runs without using the issue lim
   await dailies("2024-01-29", "2024-03-04", ["2024-01-30", "2024-02-14", "2024-02-21", "2024-02-28"]);
   await composeDueReports(editionAt("weekly", "2024-02-05", 60));
   const next = await composeDueReports(editionAt("weekly", "2024-02-19", 60), 1);
-  assert.deepEqual(next, { generated: ["weekly:2024-W07"], failed: [] });
+  assert.deepEqual(next.generated, ["weekly:2024-W07"]);
+  assert.deepEqual(next.failed, []);
+  assert.deepEqual(next.quiet, ["weekly:2024-W06"]);
   const calls = provider.hits();
-  assert.deepEqual(await composeDueReports(editionAt("weekly", "2024-02-19", 1800)), { generated: [], failed: [] });
+  assert.deepEqual((await composeDueReports(editionAt("weekly", "2024-02-19", 1800))).generated, []);
   assert.equal(provider.hits(), calls, "retrying a quiet week makes no model request");
   const later = await composeDueReports(editionAt("weekly", "2024-03-04", 60));
-  assert.deepEqual(later, { generated: ["weekly:2024-W08", "weekly:2024-W09", "monthly:2024-02"], failed: [] });
+  assert.deepEqual(later.generated, ["weekly:2024-W09", "monthly:2024-02", "weekly:2024-W08"]);
+  assert.deepEqual(later.failed, []);
   assert.equal(await report("weekly", "2024-W06"), undefined, "a quiet period has no published issue");
 
   await daily("2024-02-08", await item("2024-02-08"));
-  assert.deepEqual(await composeDueReports(editionAt("weekly", "2024-03-04", 1800)), { generated: ["weekly:2024-W06"], failed: [] });
+  assert.deepEqual((await composeDueReports(editionAt("weekly", "2024-03-04", 1800))).generated, ["weekly:2024-W06"]);
   assert.ok(await report("weekly", "2024-W06"), "a skipped period is reconsidered from the current dailies");
 });
 
@@ -134,12 +139,31 @@ test("a complete quiet month stays successful across retries and does not starve
   await composeMonthly("2024-01");
   const calls = provider.hits();
   for (const seconds of [60, 1800]) {
-    assert.deepEqual(await composeDueReports(editionAt("monthly", "2024-03-01", seconds), 1), { generated: [], failed: [] });
+    const result = await composeDueReports(editionAt("monthly", "2024-03-01", seconds), 1);
+    assert.deepEqual(result.generated, []);
+    assert.deepEqual(result.failed, []);
+    assert.ok(result.quiet.includes("monthly:2024-02"));
   }
   assert.equal(await composeMonthly("2024-02"), null);
   assert.equal(await report("monthly", "2024-02"), undefined);
   assert.equal(provider.hits(), calls);
-  assert.deepEqual(await composeDueReports(editionAt("monthly", "2024-04-01", 60), 1), { generated: ["monthly:2024-03"], failed: [] });
+  assert.deepEqual((await composeDueReports(editionAt("monthly", "2024-04-01", 60), 1)).generated, ["monthly:2024-03"]);
+});
+
+test("today's daily uses the first slot, and a historical gap wakes when late review inputs arrive", async () => {
+  await daily("2024-03-01");
+  await item("2024-03-03");
+  await item("2024-03-07");
+  const now = editionAt("daily", "2024-03-07", 3600);
+  const first = await composeDueReports(now, 1);
+  assert.deepEqual(first.generated, ["daily:2024-03-07"]);
+  assert.ok(first.deferred.includes("daily:2024-03-03"));
+  assert.ok(first.waitingForReview.includes("daily:2024-03-02"));
+  await item("2024-03-02");
+  const second = await composeDueReports(now, 1);
+  assert.deepEqual(second.generated, ["daily:2024-03-02"]);
+  assert.ok(second.deferred.includes("daily:2024-03-03"));
+  assert.deepEqual((await composeDueReports(now, 1)).generated, ["daily:2024-03-03"]);
 });
 
 for (const [kind, key, start, end, compose] of [

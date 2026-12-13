@@ -1,10 +1,11 @@
+import { legacyRegion } from "@aihot/industry/countries";
 // Page metadata from one place: title template, canonical address, OG images, robots; and list addresses,
 // with the feed filters they carry. The site's name and wording come from site/site.ts;
 //; its address from SITE_URL.
 import type { MetaDescriptor } from "react-router";
 import { STORY_INDEX_MIN_SOURCES, type StoryDetail, type TimelineFilters } from "@aihot/contracts/site";
 import { REPORT_NAMES, REPORT_NAMES_EN, reportDateLabel, reportDateLabelEn, type ReportDetail } from "@aihot/contracts/reports";
-import { isCategoryKey, isChannelKey, isRegionFilterKey, sectionLabelIn, topicName } from "@aihot/contracts/taxonomy";
+import { isCategoryKey, isChannelKey, isFeedFacetKey, isRegionFilterKey, sectionLabelIn, topicName } from "@aihot/contracts/taxonomy";
 import { SITE, subjectAfter, withSubject } from "@aihot/site";
 import { ENGLISH, WAITING_ENGLISH_SECONDS, needsEnglish } from "@aihot/contracts/english";
 import { feedPath, hasEnglish, localizePath, ogPath, translator, type Locale, type Text } from "./i18n.ts";
@@ -62,31 +63,45 @@ export function listPath(path: string, params: Record<string, string | number | 
   return qs ? `${path}?${qs}` : path;
 }
 
+/** Legacy bookmarks redirect to a canonical Chinese URL; invalid values are not accepted by the API. */
+export function canonicalRegionAddress(url: URL): string | null {
+  const raw = url.searchParams.get("region");
+  if (raw === null || isRegionFilterKey(raw)) return null;
+  const canonical = legacyRegion(raw);
+  if (!canonical) return null;
+  const next = new URL(url);
+  next.searchParams.set("region", canonical);
+  return next.pathname + next.search;
+}
 /** The feed filters an address asks for; an unknown channel, category or region means none. */
 export function readFilters(params: URLSearchParams): TimelineFilters {
   const channel = params.get("channel") ?? "all";
   const category = params.get("category");
   const region = params.get("region");
+  const tech = params.get("tech");
+  const role = params.get("role");
   return {
     channel: isChannelKey(channel) ? channel : "all",
     category: category && isCategoryKey(category) ? category : null,
     tag: params.get("tag")?.trim() || null,
-    region: region && isRegionFilterKey(region) ? region : null,
+    region: isRegionFilterKey(region) ? region : null,
+    tech: isFeedFacetKey("tech", tech) ? tech : null,
+    role: isFeedFacetKey("role", role) ? role : null,
   };
 }
 
 /** Feed filters as list address parameters: the default channel and unset filters are left out. */
 export function filterParams(f: TimelineFilters) {
-  return { channel: f.channel === "all" ? null : f.channel, category: f.category, tag: f.tag, region: f.region ?? null };
+  return { channel: f.channel === "all" ? null : f.channel, category: f.category, tag: f.tag, region: f.region ?? null, tech: f.tech ?? null, role: f.role ?? null };
 }
 
 /** What a search started from a feed keeps of it: its 一手 / category and region filters (精选, 全部动态 and the phone search alike). */
-export function filterKeep(f: Pick<TimelineFilters, "channel" | "category" | "region">): Record<string, string | null> {
-  return { channel: f.channel === "all" ? null : f.channel, category: f.category, region: f.region ?? null };
+export function filterKeep(f: Pick<TimelineFilters, "channel" | "category" | "region" | "tech" | "role">): Record<string, string | null> {
+  return { channel: f.channel === "all" ? null : f.channel, category: f.category, region: f.region ?? null, tech: f.tech ?? null, role: f.role ?? null };
 }
 
 /** Links in shared feed HTML carry only the destination's filters. Pagination starts over unless requested. */
-export function feedListPath(base: string, params: URLSearchParams, changes: Partial<Record<"q" | "tab" | "page" | "tag" | "category" | "channel" | "region", string | number | null>>) {
+export function feedListPath(base: string, params: URLSearchParams, changes: Partial<Record<"q" | "tab" | "page" | "tag" | "category" | "channel" | "region" | "tech" | "role", string | number | null>>) {
   const q = base === "/all" ? params.get("q")?.trim().slice(0, 200) : null;
   return listPath(base, {
     ...filterParams(readFilters(params)), q, tab: q && params.get("tab") === "relevance" ? "relevance" : null,
@@ -96,7 +111,7 @@ export function feedListPath(base: string, params: URLSearchParams, changes: Par
 
 /** Filter combinations are browsing views; the unfiltered feed and its archive pages remain indexable. */
 export function hasFeedFilters(filters: TimelineFilters | undefined): boolean {
-  return !!filters && (filters.channel !== "all" || !!filters.category || !!filters.tag || !!filters.region);
+  return !!filters && (filters.channel !== "all" || !!filters.category || !!filters.tag || !!filters.region || !!filters.tech || !!filters.role);
 }
 
 /** "Title · Site". */
@@ -264,7 +279,7 @@ export function siteLd(locale: Locale) {
       name: t(`${SITE.name} — ${withSubject("行业动态数据集")}`, `${SITE.name} — ${SITE.subject} news dataset`),
       description: t(
         `${subjectAfter("持续更新的中文", "行业动态")}：每条附中文摘要、评分与原文出处，${subjectAfter("另有每日精选与", "日报")}，可通过 RSS 与公开 API 获取。`,
-        `${SITE.subject} news, updated around the clock: every item has a summary, an AI score and a link to the original, plus daily top picks and the ${SITE.subject} Daily, all available via RSS and a public API.`,
+        `${SITE.subject} news, updated around the clock: every item has a summary, an score and a link to the original, plus daily top picks and the ${SITE.subject} Daily, all available via RSS and a public API.`,
       ),
       url: home,
       inLanguage: inLanguage(locale),
@@ -280,7 +295,6 @@ export function siteLd(locale: Locale) {
         { "@type": "DataDownload", name: t(`${withSubject("周报")} RSS`, `${SITE.subject} Weekly RSS`), encodingFormat: "application/rss+xml", contentUrl: `${base}${feedPath("/feed/weekly.xml", locale)}` },
         { "@type": "DataDownload", name: t(`${withSubject("月报")} RSS`, `${SITE.subject} Monthly RSS`), encodingFormat: "application/rss+xml", contentUrl: `${base}${feedPath("/feed/monthly.xml", locale)}` },
         { "@type": "DataDownload", name: t("公开 API v1", "Public API v1"), encodingFormat: "application/json", contentUrl: `${base}/api/v1/items` },
-        { "@type": "DataDownload", name: "OpenAPI", encodingFormat: "application/json", contentUrl: `${base}/openapi-v1.json` },
       ],
     },
   ];

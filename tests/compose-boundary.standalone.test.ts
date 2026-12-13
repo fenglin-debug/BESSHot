@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 
-const text = readFileSync(path.join(import.meta.dirname, "..", "docker-compose.yml"), "utf8");
+const text = readFileSync(path.join(import.meta.dirname, "..", "docker-compose.yml"), "utf8").replace(/\r\n/g, "\n");
 
 function between(start: string, end: string): string {
   const i = text.indexOf(start);

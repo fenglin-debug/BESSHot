@@ -116,8 +116,6 @@ test("one fact holds one selected seat on v1, RSS and the sync ledger", async ()
   assert.deepEqual(selected.map(i => i.id), [evaluated, official]);
   const feed = (await get('/feed.xml')).body;
   assert.ok(feed.includes(evaluated) && feed.includes(official) && !feed.includes(first));
-  const agent = (await get('/api/v1/agent/latest?limit=30')).body;
-  assert.ok(agent.includes(evaluated) && agent.includes(official) && !agent.includes(first));
 
 });
 

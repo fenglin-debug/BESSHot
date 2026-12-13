@@ -1,3 +1,4 @@
+import type { PublicationRegion } from "@aihot/industry/countries";
 // Reader data that a site syncs between a reader's devices (the accounts module): each collection a set of entries,
 // one per item, holding the item's latest state and when it was set (`v: null` once removed). Two copies merge entry
 // by entry and the later change wins, so a device that was offline cannot undo a newer change made elsewhere, and a
@@ -5,6 +6,10 @@
 
 /** A reader's saved article, as kept in browser storage and carried in the account's stars. */
 export interface StarredItem {
+  thumbnailUrl?: string;
+  country?: string | null;
+  region?: PublicationRegion | null;
+  tags?: string[];
   id: string;
   title: string;
   summary: string | null;

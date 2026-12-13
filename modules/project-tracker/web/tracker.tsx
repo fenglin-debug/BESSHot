@@ -1,11 +1,12 @@
 // Public /tracker page: industry-neutral overseas energy storage project & tender tracker.
+import { MyProjects } from "./personal-projects.tsx";
 import { useEffect, useState } from "react";
-import { useLoaderData, useSearchParams, type HeadersArgs } from "react-router";
-import { SITE } from "@aihot/site";
-import { cachedPage, loadOr404, pageHeaders } from "@aihot/web/lib/api.server";
+import { redirect, useLoaderData, useSearchParams, type HeadersArgs } from "react-router";
+import { FEATURES, SITE } from "@aihot/site";
+import { cachedPage, loadOr404, pageHeaders, pagePathname } from "@aihot/web/lib/api.server";
 import { copyText } from "@aihot/web/lib/clipboard";
 import { reportClick } from "@aihot/web/lib/clicks";
-import { L, localeOf, translator, useT, type Translate } from "@aihot/web/lib/i18n";
+import { L, localeOf, localizePath, translator, useT, type Translate } from "@aihot/web/lib/i18n";
 import { Link, useNavigate } from "@aihot/web/lib/link";
 import { pageReuse } from "@aihot/web/lib/page-reuse";
 import { breadcrumbLd, datasetLd, listPath, pageMeta, siteUrl, titled } from "@aihot/web/lib/seo";
@@ -65,6 +66,9 @@ function readTrackerParams(searchParams: URLSearchParams) {
 }
 
 export async function loader({ request }: { request: Request }) {
+  if (!FEATURES.projectTracker) {
+    throw redirect(localizePath("/", localeOf(pagePathname(request))));
+  }
   const params = readTrackerParams(new URL(request.url).searchParams);
   const apiPath = listPath("/api/tracker/projects", params);
   const responseHeaders = new Headers();
@@ -90,7 +94,6 @@ export function meta({ data, location }: { data?: TrackerListResponse; location:
     title,
     description,
     path: "/tracker",
-    markdown: "/api/v1/agent/projects",
     noindex: hasFilters,
     jsonLd: [
       datasetLd({
@@ -381,6 +384,8 @@ export default function ProjectTrackerPage() {
           )}
         </p>
       </header>
+
+      <MyProjects />
 
       {/* Methodology & anti-double-counting notice */}
       <div className="mt-4 flex items-start gap-2.5 rounded-panel well px-4 py-3 text-ui-caption-lg leading-relaxed text-ink-3">
@@ -732,20 +737,14 @@ export default function ProjectTrackerPage() {
       <footer className="mt-6 flex flex-wrap items-center justify-between gap-2 rounded-panel border border-line-soft bg-surface px-4 py-3 text-ui-caption text-ink-3">
         <span>
           {t(
-            "本表数据同步开放给公开 JSON 接口、Agent Markdown 与 MCP 工具，欢迎在核验原始出处后引用。",
-            "Available via public JSON API, Agent Markdown, and MCP tools. Always verify material facts against the linked primary sources.",
+            "本表数据开放给公开 JSON 接口，欢迎在核验原始出处后引用。",
+            "Available via public JSON API. Always verify material facts against the linked primary sources.",
           )}
         </span>
         <div className="flex flex-wrap items-center gap-3">
           <a href="/api/tracker/projects" className="font-medium text-accent hover:text-accent-ink">
             JSON API
           </a>
-          <a href="/api/v1/agent/projects" className="font-medium text-accent hover:text-accent-ink">
-            Agent Markdown
-          </a>
-          <Link to="/agent" className="font-medium text-accent hover:text-accent-ink">
-            {t("MCP 接入说明", "MCP Guide")}
-          </Link>
         </div>
       </footer>
     </div>

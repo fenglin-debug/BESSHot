@@ -268,21 +268,24 @@ async function checkBudget(tx: Db, service: string, model?: string | null): Prom
   const [budget] = await tx<{ per_minute: number; per_hour: number; per_day: number }[]>`
     SELECT per_minute, per_hour, per_day FROM budgets WHERE service = ${service}`;
   if (!budget) return; // default rows come with the migrations; a service an operator removed is unlimited
-  // Every request sent counts, retries of the same logical request included.
-  const [counts] = await tx<{ minute: number; hour: number; day: number }[]>`
-    SELECT
-      count(*) FILTER (WHERE started_at > now() - interval '1 minute') AS minute,
-      count(*) FILTER (WHERE started_at > now() - interval '1 hour') AS hour,
-      count(*) AS day
-    FROM receipt_attempts
-    WHERE service = ${service} AND origin = 'live' AND started_at > now() - interval '1 day'`;
-  const c = counts!;
   if (budget.per_minute <= 0 || budget.per_hour <= 0 || budget.per_day <= 0) {
     throw new BudgetExceededError(service, "stopped", 3600);
   }
-  if (c.minute >= budget.per_minute) throw new BudgetExceededError(service, "minute", 60);
-  if (c.hour >= budget.per_hour) throw new BudgetExceededError(service, "hour", 600);
-  if (c.day >= budget.per_day) throw new BudgetExceededError(service, "day", 3600);
+  // The Nth newest attempt must expire before there is room under limit N, even if the
+  // limit was lowered mid-window. Every window must have room. Use the database's time
+  // after the service lock was acquired, since the transaction may have waited for it.
+  const [blocked] = await tx<{ name: string; seconds: number }[]>`
+    SELECT w.name, ceil(extract(epoch FROM (a.started_at + w.span - statement_timestamp())))::int AS seconds
+    FROM (VALUES ('minute', interval '1 minute', ${budget.per_minute}::int),
+                 ('hour', interval '1 hour', ${budget.per_hour}::int),
+                 ('day', interval '1 day', ${budget.per_day}::int)) AS w(name, span, cap)
+    JOIN LATERAL (
+      SELECT started_at FROM receipt_attempts
+      WHERE service = ${service} AND origin = 'live' AND started_at > statement_timestamp() - w.span
+      ORDER BY started_at DESC OFFSET (w.cap - 1) LIMIT 1
+    ) AS a ON true
+    ORDER BY a.started_at + w.span DESC LIMIT 1`;
+  if (blocked) throw new BudgetExceededError(service, blocked.name, blocked.seconds);
 }
 
 /**
@@ -390,7 +393,8 @@ export async function paidRequest(req: ReceiptRequest, call: () => Promise<CallO
 
 async function startAttempt(tx: Db, receiptId: number, attempt: number, req: ReceiptRequest): Promise<number> {
   const [row] = await tx<{ id: number }[]>`
-    INSERT INTO receipt_attempts (receipt_id, attempt, service, model, status) VALUES (${receiptId}, ${attempt}, ${req.service}, ${req.model ?? null}, 'pending')
+    INSERT INTO receipt_attempts (receipt_id, attempt, service, model, status, started_at)
+    VALUES (${receiptId}, ${attempt}, ${req.service}, ${req.model ?? null}, 'pending', clock_timestamp())
     RETURNING id`;
   return row!.id;
 }

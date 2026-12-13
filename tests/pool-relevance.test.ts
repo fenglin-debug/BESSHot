@@ -7,6 +7,7 @@ import { after, before, test } from "node:test";
 import { closeDb, sql } from "@aihot/backend/db";
 import { loadPool, searchTerms } from "@aihot/backend/publication/pool";
 import { v1Items } from "@aihot/backend/publication/v1";
+import type { CategoryKey } from "@aihot/contracts/taxonomy";
 
 const T = `relevance-${tag()}`;
 const now = new Date("2026-01-01T12:00:00Z");
@@ -18,17 +19,19 @@ before(async () => {
 });
 
 async function add(suffix: string, direct: string, body: string, options: {
-  title?: string; age?: number; channel?: "news" | "x"; category?: "policy" | "tenders"; tags?: string[];
+  title?: string; age?: number; channel?: "news" | "x"; category?: CategoryKey; tags?: string[];
   visibility?: string; eligible?: boolean; future?: boolean; noSearchRow?: boolean;
+  summary?: string; originalTitle?: string; suppressOriginal?: boolean; country?: string; region?: string;
 } = {}) {
   const at = new Date(+now - (options.age ?? 60) * 1000);
   await sql`INSERT INTO articles (id, source_id, identity_key, url, title, discovered_at, timeline_at)
     VALUES (${id(suffix)}, ${T}, ${id(suffix)}, ${`https://example.org/${id(suffix)}`}, ${options.title ?? "neutral"}, ${at}, ${at})`;
-  await sql`INSERT INTO publications (article_id, title, source_id, channel, category, tags, url, discovered_at, timeline_at, sort_at,
-    selected, eligible, visibility, visible_after, search_text)
-    VALUES (${id(suffix)}, ${options.title ?? "neutral"}, ${T}, ${options.channel ?? "news"}, ${options.category ?? "policy"}, ${options.tags ?? []},
+  await sql`INSERT INTO publications (article_id, title, original_title, summary, suppress_original, source_id, channel, category, tags, url, discovered_at, timeline_at, sort_at,
+    selected, eligible, visibility, visible_after, search_text, country, region)
+    VALUES (${id(suffix)}, ${options.title ?? "neutral"}, ${options.originalTitle ?? null}, ${options.summary ?? null}, ${options.suppressOriginal ?? false},
+      ${T}, ${options.channel ?? "news"}, ${options.category ?? "policy"}, ${options.tags ?? []},
       ${`https://example.org/${id(suffix)}`}, ${at}, ${at}, ${at}, ${options.future ?? false}, ${options.eligible ?? true},
-      ${options.visibility ?? "public"}, ${options.future ? new Date(+now + 60_000) : at}, ${direct})`;
+      ${options.visibility ?? "public"}, ${options.future ? new Date(+now + 60_000) : at}, ${direct}, ${options.country ?? null}, ${options.region ?? null})`;
   if (!options.noSearchRow) await sql`INSERT INTO pool_search (article_id, direct, body) VALUES (${id(suffix)}, ${direct}, ${body})`;
 }
 
@@ -82,6 +85,41 @@ test("search terms split where Han meets a Latin word, not before digits", () =>
   assert.deepEqual(searchTerms("10月"), ["10月"]);
 });
 
+test("published card keys select the same evidence in browsing and both search orders", async () => {
+  const token = "card-filter-token";
+  const fixtures: Array<[string, string, CategoryKey, string, string[]?]> = [
+    ["permit", "项目取得开发许可并获批", "projects", "获批", ["并网"]],
+    ["connected", "电池储能项目成功并网", "projects", "并网"],
+    ["fire-test", "储能舱通过80小时火灾测试", "tech", "技术产品", ["长时储能"]],
+    ["eight-hr", "该电池储能平台可持续放电8小时", "tech", "8h+ 长时"],
+    ["lithium", "新型LFP电芯产品发布", "tech", "锂电"],
+    ["product", "发布工商业储能新品", "tech", "技术产品"],
+    ["supply", "两家公司签署供货框架协议", "supply-chain", "供货"],
+  ];
+  for (const [suffix, title, category, , tags] of fixtures) await add(suffix, token, "", { title, category, tags });
+  await add("private-evidence", token, "", {
+    title: "产品说明", category: "tech", originalTitle: "Lithium-ion product", suppressOriginal: true,
+  });
+
+  const unfiltered = await loadPool(query(token));
+  for (const [suffix, , , expected] of fixtures) {
+    const item = unfiltered.items.find(row => row.id === id(suffix));
+    assert.ok(item, suffix);
+    const cardKey = item.cardTagKeys?.find(key => key.tag === expected);
+    assert.ok(cardKey, expected);
+    const filter = cardKey.category ? { category: cardKey.category, tag: null } : { category: null, tag: cardKey.tag };
+    for (const tab of ["time", "relevance"] as const) {
+      const result = await loadPool({ ...query(token), ...filter, tab });
+      assert.ok(result.items.some(row => row.id === item.id), `${expected}: ${tab}`);
+      if (expected === "8h+ 长时") assert.deepEqual(result.items.map(row => row.id), [id("eight-hr")]);
+      if (expected === "并网") assert.deepEqual(result.items.map(row => row.id), [id("connected")]);
+      if (expected === "锂电") assert.deepEqual(result.items.map(row => row.id), [id("lithium")]);
+    }
+    const browse = await loadPool({ ...query(""), ...filter });
+    assert.ok(browse.items.some(row => row.id === item.id), expected);
+  }
+});
+
 test("public search needs a plain Latin term to start a word in the body", async () => {
   await add("kv-word", "", "a kv pipeline");
   await add("kv-han", "", "多模态kv系统");
@@ -106,32 +144,35 @@ test("equal relevance ranks a seated selected item, then the higher score, then 
 
 test("pool browse, time search, and relevance search filter by region and compose with category", async () => {
   const token = `regtok-${tag()}`;
-  await add("reg-eu", `${token} europe tender`, `${token} europe body`, { category: "tenders", tags: [T, "欧洲"], age: 40 });
-  await add("reg-uk", `${token} uk policy`, `${token} uk body`, { category: "policy", tags: [T, "英国"], age: 30 });
-  await add("reg-sa", `${token} latam tender`, `${token} latam body`, { category: "tenders", tags: [T, "拉美"], age: 20 });
-  await add("reg-au", `${token} au tender`, `${token} au body`, { category: "tenders", tags: [T, "澳洲"], age: 10 });
+  await add("reg-eu", `${token} europe tender`, `${token} europe body`, { category: "tenders", tags: [T], country: "德国", region: "欧洲", age: 40 });
+  await add("reg-uk", `${token} uk policy`, `${token} uk body`, { category: "policy", tags: [T], country: "英国", region: "欧洲", age: 30 });
+  await add("reg-sa", `${token} latam tender`, `${token} latam body`, { category: "tenders", tags: [T], country: "巴西", region: "拉美", age: 20 });
+  await add("reg-au", `${token} au tender`, `${token} au body`, { category: "tenders", tags: [T], country: "澳大利亚", region: "大洋洲", age: 10 });
+  await add("reg-legacy", `${token} unclear location`, "", { category: "tenders", tags: [T, "欧洲"], age: 10 });
 
   // SQL browse path (no q)
-  const euBrowse = await loadPool({ channel: "all", category: null, tag: T, region: "europe", now });
+  const euBrowse = await loadPool({ channel: "all", category: null, tag: T, region: "欧洲", now });
   assert.deepEqual(euBrowse.items.map((i) => i.id), [id("reg-uk"), id("reg-eu")]);
   assert.equal(euBrowse.total, 2);
-  assert.equal(euBrowse.filters.region, "europe");
+  assert.equal(euBrowse.filters.region, "欧洲");
 
-  const euTenders = await loadPool({ channel: "all", category: "tenders", tag: T, region: "europe", now });
+  const euTenders = await loadPool({ channel: "all", category: "tenders", tag: T, region: "欧洲", now });
   assert.deepEqual(euTenders.items.map((i) => i.id), [id("reg-eu")]);
   assert.equal(euTenders.total, 1);
 
   // In-memory search-index path (both time and relevance tabs)
   for (const tab of ["time", "relevance"] as const) {
-    const euSearch = await loadPool({ channel: "all", category: null, tag: T, region: "europe", q: token, tab, now });
+    const euSearch = await loadPool({ channel: "all", category: null, tag: T, region: "欧洲", q: token, tab, now });
     assert.deepEqual(new Set(euSearch.items.map((i) => i.id)), new Set([id("reg-eu"), id("reg-uk")]), tab);
     assert.equal(euSearch.total, 2, tab);
 
-    const saSearch = await loadPool({ channel: "all", category: "tenders", tag: T, region: "south-america", q: token, tab, now });
+    const saSearch = await loadPool({ channel: "all", category: "tenders", tag: T, region: "拉美", q: token, tab, now });
     assert.deepEqual(saSearch.items.map((i) => i.id), [id("reg-sa")], tab);
     assert.equal(saSearch.total, 1, tab);
 
-    const auSearch = await loadPool({ channel: "all", category: null, tag: T, region: "australia", q: token, tab, now });
+    const auSearch = await loadPool({ channel: "all", category: null, tag: T, region: "大洋洲", q: token, tab, now });
     assert.deepEqual(auSearch.items.map((i) => i.id), [id("reg-au")], tab);
+    const apacSearch = await loadPool({ channel: "all", category: null, tag: T, region: "亚太", q: token, tab, now });
+    assert.deepEqual(apacSearch.items, [], tab);
   }
 });

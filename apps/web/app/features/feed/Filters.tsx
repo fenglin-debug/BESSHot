@@ -2,7 +2,7 @@
 // button on phones), the phone bar of 精选 and 全部, and search.
 import { useEffect, useRef, useState } from "react";
 import { Form, useNavigation, useSearchParams } from "react-router";
-import { CATEGORY_KEYS, REGION_FILTER_KEYS, categoryLabel, channelLabel, displayTagIn, regionFilterLabel, type CategoryKey, type ChannelKey, type RegionFilterKey } from "@aihot/contracts/taxonomy";
+import { CATEGORY_KEYS, FEED_FACETS, REGION_FILTER_KEYS, normalizeCountry, normalizeRegionFilter, feedFacet, categoryLabel, channelLabel, displayTagIn, regionFilterLabel, type CategoryKey, type ChannelKey, type RegionFilterKey } from "@aihot/contracts/taxonomy";
 import { SITE } from "@aihot/site";
 import { IconClose, IconFilter, IconSearch } from "../../components/icons";
 import { Presence } from "../../components/ui/Presence";
@@ -47,7 +47,7 @@ export function CategoryTabs({ base, category, channel = "all", layoutId, classN
 
 function regionOptions(base: string, params: URLSearchParams, noneLabel: string, locale: Locale) {
   const option = (key: string, label: string, region: RegionFilterKey | null) => {
-    const to = feedListPath(base, params, { region });
+    const to = feedListPath(base, params, { region, tag: (normalizeCountry(params.get("tag")) || normalizeRegionFilter(params.get("tag"))) ? null : params.get("tag") });
     return { key, label, to, rel: to.includes("?") ? "nofollow" : undefined };
   };
   return [
@@ -56,15 +56,44 @@ function regionOptions(base: string, params: URLSearchParams, noneLabel: string,
   ];
 }
 
-/** Desktop: the region filter as a pill row directly below CategoryTabs. */
-export function RegionTabs({ base, region = null, layoutId, className = "" }: { base: string; region?: RegionFilterKey | null; layoutId: string; className?: string }) {
+/** Desktop: the region filter as a pill row. */
+export function RegionTabs({ base, region = null, layoutId, showLabel = true, className = "" }: { base: string; region?: RegionFilterKey | null; layoutId: string; showLabel?: boolean; className?: string }) {
   const [params] = useSearchParams();
   const t = useT();
   const items = regionOptions(base, params, t("全部", "All"), useLocale()).map((o) => ({ ...o, prefetchOnPress: true }));
   return (
     <div className={`flex min-w-0 items-center gap-2.5 ${className}`}>
-      <span className="shrink-0 text-ui-caption font-medium text-ink-4">{t("地区", "Region")}</span>
-      <PillTabs items={items} active={region ?? "all"} size="sm" layoutId={layoutId} label={t("地区筛选", "Region filter")} className="min-w-0" />
+      {showLabel && <span className="shrink-0 text-ui-caption font-medium text-ink-4">{t("地区", "Region")}</span>}
+      <PillTabs items={items} active={region ?? "all"} size="region" layoutId={layoutId} label={t("地区筛选", "Region filter")} className="min-w-0" />
+    </div>
+  );
+}
+
+export function BusinessFilters({ base, onChange }: { base: string; onChange?: () => void }) {
+  const [params] = useSearchParams();
+  const t = useT();
+  const locale = useLocale();
+  const navigate = useNavigate();
+  return (
+    <div className="flex flex-wrap gap-2">
+      {(["tech", "role"] as const).map((facet) => {
+        const name = facet === "tech" ? t("技术路线", "Technology") : t("商业角色", "Business role");
+        return (
+          <select
+            key={facet}
+            aria-label={name}
+            className="min-h-9 max-w-full rounded-control border border-line bg-well px-2 text-ui-label text-ink-2 touch:min-h-11"
+            value={feedFacet(facet, params.get(facet))?.key ?? ""}
+            onChange={(event) => {
+              navigate(feedListPath(base, params, { [facet]: event.target.value || null }));
+              onChange?.();
+            }}
+          >
+            <option value="">{name}</option>
+            {FEED_FACETS[facet].map((option) => <option key={option.key} value={option.key}>{option.label[locale]}</option>)}
+          </select>
+        );
+      })}
     </div>
   );
 }
@@ -115,7 +144,9 @@ export function FeedBar({ base, category, channel, region = null }: { base: "/" 
 export function FilterButton({ base, category, channel, region = null }: { base: string; category: CategoryKey | null; channel: ChannelKey; region?: RegionFilterKey | null }) {
   const t = useT();
   const [sheet, setSheet] = useState(false);
-  const filtered = filterKey(category, channel) !== "all" || !!region;
+  const [params] = useSearchParams();
+  const filtered = filterKey(category, channel) !== "all" || !!region
+    || !!feedFacet("tech", params.get("tech")) || !!feedFacet("role", params.get("role"));
   return (
     <>
       <BarButton label={filtered ? t("筛选（已选）", "Filter (on)") : t("筛选", "Filter")} on={filtered} onClick={() => setSheet(true)}>
@@ -158,6 +189,11 @@ function FilterSheet({ open, onClose, base, active, region = null }: { open: boo
           })}
         </div>
       </div>
+      {base === "/all" && (
+        <div className="mx-4 border-t border-line-soft py-3">
+          <BusinessFilters base={base} onChange={onClose} />
+        </div>
+      )}
       <div className="mx-4 border-t border-line-soft pt-3">
         <h3 className="mb-1 text-ui-caption font-semibold text-ink-4">{t("分类", "Category")}</h3>
         <ul className="divide-y divide-line-soft">
@@ -196,7 +232,11 @@ export function ActiveFilters({ base, category, channel, tag, region = null }: {
   const label = channel === "firstParty" ? channelLabel("firstParty", locale) : category ? categoryLabel(category, locale) : null;
   const shownRegion = region ? regionFilterLabel(region, locale) : null;
   const shownTag = tag ? displayTagIn(tag, locale) : null;
-  if (!label && !shownRegion && !tag) return null;
+  const activeFacets = (["tech", "role"] as const).flatMap((facet) => {
+    const option = feedFacet(facet, params.get(facet));
+    return option ? [{ facet, label: option.label[locale] }] : [];
+  });
+  if (!label && !shownRegion && !tag && !activeFacets.length) return null;
   const chip = "inline-flex min-h-11 max-w-full items-center gap-1 rounded-full bg-accent-soft pl-3 pr-2 text-ui-label font-medium text-accent transition-opacity active:opacity-60";
   const clearFilter = feedListPath(base, params, { category: null, channel: null });
   const clearRegion = feedListPath(base, params, { region: null });
@@ -215,6 +255,12 @@ export function ActiveFilters({ base, category, channel, tag, region = null }: {
           <IconClose size={14} strokeWidth={2} />
         </Link>
       )}
+      {activeFacets.map(({ facet, label: facetLabel }) => (
+        <Link key={facet} to={feedListPath(base, params, { [facet]: null })} rel="nofollow" className={chip}
+          aria-label={t("取消筛选 " + facetLabel, "Clear filter " + facetLabel)}>
+          {facetLabel} <IconClose size={14} strokeWidth={2} />
+        </Link>
+      ))}
       {tag && (
         <Link to={clearTag} rel={clearTag.includes("?") ? "nofollow" : undefined} aria-label={shownTag ? t(`取消标签：${shownTag}`, `Clear tag: ${shownTag}`) : t("取消标签筛选", "Clear tag filter")} className={chip}>
           <span className="truncate">{shownTag ? `#${shownTag}` : t("标签筛选", "Tag filter")}</span>
@@ -262,7 +308,7 @@ function useSlashFocus(ref: React.RefObject<HTMLInputElement | null>) {
 }
 
 /** Desktop search field (GET /all?q=…): at the end of the filter row as the same grey track, at the height of md tabs, with a "/" hint. */
-export function SearchField({ defaultValue = "", keep = {} }: { defaultValue?: string; keep?: Record<string, string | null> }) {
+export function SearchField({ defaultValue = "", keep = {}, className = "lg:w-60" }: { defaultValue?: string; keep?: Record<string, string | null>; className?: string }) {
   const [value, setValue] = useState(defaultValue);
   const navigation = useNavigation();
   const navigate = useNavigate();
@@ -287,7 +333,7 @@ export function SearchField({ defaultValue = "", keep = {} }: { defaultValue?: s
         e.preventDefault();
         if (defaultValue) navigate(feedListPath("/all", params, { q: null, tab: null }));
       }}
-      className="group relative w-full shrink-0 lg:w-60"
+      className={`group relative w-full shrink-0 ${className}`}
     >
       {hidden}
       <label htmlFor="site-search" className="sr-only">

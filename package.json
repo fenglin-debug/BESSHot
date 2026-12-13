@@ -17,6 +17,8 @@
   },
   "scripts": {
     "db:migrate": "node --env-file-if-exists=.env scripts/migrate.ts",
+    "linkedin:drafts": "node --env-file-if-exists=.env scripts/linkedin-drafts.ts",
+    "wechat:drafts": "node --env-file-if-exists=.env scripts/wechat-drafts.ts",
     "dev:api": "npm run dev -w @aihot/api",
     "dev:worker": "npm run dev -w @aihot/worker",
     "dev:web": "npm run dev -w @aihot/web",
@@ -27,7 +29,6 @@
   },
   "devDependencies": {
     "@babel/parser": "7.29.9",
-    "@modelcontextprotocol/client": "2.3.0",
     "@playwright/test": "1.61.1",
     "@types/node": "26.6.3",
     "@types/sanitize-html": "2.16.1",

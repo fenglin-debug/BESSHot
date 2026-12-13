@@ -169,3 +169,19 @@ test("without a final result, completion fails and a rejected abort is reported"
     /without a complete upload result; abort multipart failed: Error: HTTP 403/,
   );
 });
+
+test("aborting a multipart upload via signal stops retries and still deletes the remote upload", async () => {
+  reset();
+  const { file, data, sha } = await fixture(2 * 1024 * 1024);
+  failPart = 1;
+  failAlways = true;
+  const ac = new AbortController();
+  const promise = upload(store, "daily/aborted.bin", file, sha, data.length, {
+    partSize: 1024 * 1024,
+    threshold: 1024 * 1024,
+    signal: ac.signal,
+  });
+  setTimeout(() => ac.abort(new Error("cancelled by test")), 50);
+  await assert.rejects(promise, /cancelled by test/);
+  assert.equal(aborted, UPLOAD_ID, "cancelling a multipart upload must still send DELETE to clean up");
+});

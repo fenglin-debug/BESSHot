@@ -1,3 +1,5 @@
+import { ContentWidth } from "../components/ui/ContentWidth";
+import { CardTags, CardThumbnail } from "../features/feed/CardTags";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import type { ItemAvailability } from "@aihot/contracts/site";
@@ -61,14 +63,18 @@ export default function StarredPage() {
     }
     return list;
   }, [starred, removed]);
+  const [undo, setUndo] = useState<StarredItem | null>(null);
+  useEffect(() => { if (!undo) return; const timer = setTimeout(() => setUndo(null), 5000); return () => clearTimeout(timer); }, [undo]);
   const unstar = (item: StarredItem, index: number) => {
     setRemoved((rs) => [...rs.filter((r) => r.item.id !== item.id), { item, index }]);
     removeStar(item.id);
+    setUndo(item);
   };
   // Put back, its bookmark bumps as it does on a card.
   const [bumped, setBumped] = useState<Record<string, number>>({});
   const restar = (item: StarredItem) => {
     if (restoreStar(item)) {
+      setUndo(null);
       setRemoved((rs) => rs.filter((r) => r.item.id !== item.id));
       setBumped((b) => ({ ...b, [item.id]: (b[item.id] ?? 0) + 1 }));
     }
@@ -109,7 +115,7 @@ export default function StarredPage() {
     const blob = new Blob([JSON.stringify(exportBundle(), null, 2)], { type: "application/json" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `${SITE.mcpPrefix}-local-data-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `${SITE.filePrefix}-local-data-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
   };
@@ -137,7 +143,7 @@ export default function StarredPage() {
   const Account = webModules().find((m) => m.account)?.account;
   const localNote = <p className="rounded-tile border border-line bg-surface px-4 py-2.5 text-ui-caption-lg text-ink-3">{t("不用登录，收藏直接存在这个浏览器里；清除浏览器数据或换设备都不会同步，换设备前可以先导出备份。", "No sign-in needed: saved items are kept in this browser. They don't carry over if you clear browser data or switch devices, so export a backup before you switch.")}</p>;
   return (
-    <div className="pb-12">
+    <ContentWidth className="pb-12">
       <PhoneBar back={BACK} title={t("我的收藏", "Saved")} />
       <header className="flex flex-col gap-2 pb-4 pt-3 sm:flex-row sm:items-start sm:justify-between lg:pt-1">
         <div>
@@ -158,7 +164,7 @@ export default function StarredPage() {
               {t(<><IconDownload size={13} /> 导出</>, <><IconDownload size={13} /> Export</>)}
             </button>
           )}
-          <input ref={fileRef} type="file" accept="application/json,.json" className="sr-only" onChange={(e) => { void doImport(e.target.files?.[0]); e.target.value = ""; }} />
+          <input ref={fileRef} type="file" accept="application/json,.json" className="hidden" onChange={(e) => { void doImport(e.target.files?.[0]); e.target.value = ""; }} />
         </div>
       </header>
       {Account ? <Account place="starred" /> : localNote}
@@ -195,6 +201,7 @@ export default function StarredPage() {
             const summary = current?.title !== undefined ? current.summary ?? null : s.summary;
             return (
               <li key={s.id} data-card-key={s.id} className={`relative border-b border-line-soft py-4 transition-opacity lg:card lg:px-[18px] lg:py-[15px] ${!on ? "opacity-50" : unavailable ? "opacity-70" : "lg:card-hover"}`}>
+                <div className="flex items-start gap-5"><div className="w-full min-w-0 flex-1">
                 <div className="flex items-center gap-2 text-ui-caption-lg text-ink-4">
                   <span className="min-w-0 truncate text-ink-3">{current?.sourceName ?? s.sourceName}</span>
                   {s.publishedAt && <span className="num shrink-0">· {fullDateTime(s.publishedAt)}</span>}
@@ -225,13 +232,18 @@ export default function StarredPage() {
                   )}
                 </h2>
                 {summary && <p className="mt-1.5 line-clamp-2 text-ui-body-sm leading-[1.75] text-ink-3">{shortAddresses(summary)}</p>}
+                <CardTags input={{ title, summary, country: current?.country ?? s.country, region: current?.region ?? s.region, tags: current?.tags ?? s.tags }} />
                 {unavailable && <p className="mt-2 text-ui-caption-lg text-hot">{t("这条内容已经下架，收藏会一直保留，直到你手动移除。", "This story has been taken down. It stays in Saved until you remove it.")}</p>}
                 {status === "summary-only" && <p className="mt-2 text-ui-caption-lg text-amber-ink">{t("这条内容现在只提供摘要。", "Only the summary of this story is available now.")}</p>}
+                </div><CardThumbnail thumbnailUrl={s.thumbnailUrl} /></div>
               </li>
             );
           })}
         </ul>
       )}
-    </div>
+      {undo && <div role="status" className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-line bg-surface px-4 py-3 text-ui-label shadow-lg lg:bottom-6">
+        {t("已取消收藏 ·", "Removed ·")} <button type="button" className="ml-2 font-medium text-accent" onClick={() => restar(undo)}>{t("撤销", "Undo")}</button>
+      </div>}
+    </ContentWidth>
   );
 }

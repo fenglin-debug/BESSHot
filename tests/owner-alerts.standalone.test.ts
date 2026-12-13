@@ -16,6 +16,7 @@ const savedEnv = new Map(envNames.map((name) => [name, process.env[name]]));
 const told: { auth: string | null; key: string; text: string }[] = [];
 const grouped: string[] = [];
 let hub: "up" | "refusing" | "down" | "takes one" = "up";
+let missingMessageId = false;
 // Outside production every alert names its environment first.
 const unlabelled = (text: string) => text.replace(/^【[^】]+】/, "");
 const feishu = await stub(async (_hit, req) => {
@@ -23,7 +24,7 @@ const feishu = await stub(async (_hit, req) => {
   // The app sends content as a JSON string, the group's bot webhook as an object.
   const content = JSON.parse(req.body).content;
   grouped.push((typeof content === "string" ? JSON.parse(content) : content).text as string);
-  return { code: 0, data: { message_id: `message-${T}` } };
+  return missingMessageId ? { code: 0 } : { code: 0, data: { message_id: `message-${T}` } };
 });
 const hubStub = await stub(async () => (hub === "refusing" || (hub === "takes one" && told.length > 1) ? new Reply(503, { error: "restarting" }) : { duplicate: false }));
 const realFetch = globalThis.fetch;
@@ -45,6 +46,7 @@ beforeEach(() => {
   told.length = 0;
   grouped.length = 0;
   hub = "up";
+  missingMessageId = false;
   process.env.FEISHU_APP_ID = "test-app";
   process.env.FEISHU_APP_SECRET = "test-secret";
   process.env.FEISHU_ALERT_CHAT_ID = `oc_test_${T}`;
@@ -112,4 +114,11 @@ test("with sending off nothing goes out, to the hub or the group", async () => {
   assert.equal(await sendAlert("🔴 测试", ["不该发出"]), "disabled");
   assert.deepEqual(told, []);
   assert.deepEqual(grouped, []);
+});
+
+test("a chat response without a message ID does not confirm alert delivery", async () => {
+  hub = "refusing";
+  missingMessageId = true;
+  await assert.rejects(sendAlert("需要确认送达", []), /did not confirm a message ID/);
+  assert.equal(grouped.length, 1);
 });
