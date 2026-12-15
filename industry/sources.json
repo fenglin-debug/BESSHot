@@ -993,6 +993,386 @@
       ],
       "site_fulltext": false,
       "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-energy-storage-nl",
+      "name": "Energy Storage NL",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.energystoragenl.nl/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "行业协会",
+        "荷兰",
+        "欧洲"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-powerline-in",
+      "name": "Powerline",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://powerline.net.in/rss",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "印度",
+        "招标"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-esig",
+      "name": "ESIG",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.esig.energy/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "行业协会",
+        "美国",
+        "并网"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-gensed",
+      "name": "GENSED",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://gensed.org/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "行业协会",
+        "土耳其",
+        "中东"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-clean-energy-group",
+      "name": "Clean Energy Group",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.cleanegroup.org/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1_5",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "研究",
+        "美国"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-edd-tr",
+      "name": "Enerji Depolama Derneği",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.enerjidepolama.org.tr/blog-feed.xml",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "行业协会",
+        "土耳其",
+        "中东"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-the-solarest",
+      "name": "The Solarest",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://thesolarest.com/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "中东",
+        "招标"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-bne-de",
+      "name": "bne（德国新能源经济协会）",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.bne-online.de/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "行业协会",
+        "德国",
+        "欧洲"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-energy-monitor",
+      "name": "Energy Monitor",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.energymonitor.ai/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "全球"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-rea-storage",
+      "name": "REA · Energy Storage",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.r-e-a.net/tag/energy-storage/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "行业协会",
+        "英国"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-pv-time",
+      "name": "PV Time",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.pvtime.org/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "全球"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-pps-net",
+      "name": "PPS-Net 新電力ネット",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://pps-net.org/column/feed",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 120,
+      "tags": [
+        "媒体",
+        "日本",
+        "亚太"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-aseu-ua",
+      "name": "ASEU（乌克兰太阳能协会）",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://aseu.org.ua/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "行业协会",
+        "欧洲"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "json-acera",
+      "name": "ACERA（智利可再生能源与储能协会）",
+      "kind": "json_list",
+      "config": {
+        "url": "https://www.acera.cl/wp-json/wp/v2/posts?per_page=10",
+        "mode": "json_api",
+        "titlePaths": [
+          "title.rendered"
+        ],
+        "urlTemplate": "{raw:link}",
+        "summaryPaths": [
+          "excerpt.rendered"
+        ],
+        "publishedAtPath": "date_gmt",
+        "publishedAtUtcOffset": "+00:00",
+        "externalIdPath": "id",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "行业协会",
+        "智利",
+        "拉美"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-energiezukunft",
+      "name": "Energiezukunft",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.energiezukunft.eu/rss",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "德国",
+        "欧洲"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-energy-world-eu",
+      "name": "EnergyWorld.eu",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://energy-world.eu/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T2",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 60,
+      "tags": [
+        "媒体",
+        "罗马尼亚",
+        "欧洲"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
+    },
+    {
+      "id": "rss-pakistan-solar",
+      "name": "Pakistan Solar Association",
+      "kind": "rss",
+      "config": {
+        "feedUrl": "https://www.pakistansolarassociation.org/feed/",
+        "_aihot": {
+          "initialBackfillLimit": 8
+        }
+      },
+      "tier": "T1",
+      "owner_entity_id": null,
+      "participation_mode": "editorial",
+      "interval_minutes": 180,
+      "tags": [
+        "行业协会",
+        "巴基斯坦",
+        "南亚"
+      ],
+      "site_fulltext": false,
+      "syndicate_fulltext": false
     }
   ]
 }

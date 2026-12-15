@@ -1,6 +1,16 @@
 {
-  "latestVersion": "2026-12-13T20:30",
+  "latestVersion": "2026-12-15T18:25",
   "releases": [
+    {
+      "date": "2026-12-15",
+      "time": "18:25",
+      "kind": "更新",
+      "title": "再添 17 个海外储能信源",
+      "body": [
+        "感谢网友 E仔 提供的新信源，超棒！这次补进 17 个，全站现有 55 个。",
+        "新增 Energy Storage NL、Powerline、ESIG、GENSED、Clean Energy Group、Enerji Depolama Derneği、The Solarest、bne（德国新能源经济协会）、Energy Monitor、REA · Energy Storage、PV Time、PPS-Net 新電力ネット、ASEU（乌克兰太阳能协会）、ACERA（智利可再生能源与储能协会）、Energiezukunft、EnergyWorld.eu 和 Pakistan Solar Association。"
+      ]
+    },
     {
       "date": "2026-12-13",
       "time": "20:30",
