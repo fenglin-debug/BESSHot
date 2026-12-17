@@ -429,7 +429,7 @@ export function reportOutline(report: ReportDetail, locale: Locale): OutlineEntr
   ];
 }
 
-/** Standalone copy-brief button above the direct two-card QR block (WeChat MP left, WeCom right). */
+/** Standalone copy-brief button for the report. */
 function ReportFooterActions({ report, quiet }: { report: ReportDetail; quiet: boolean }) {
   const locale = useLocale();
   const t = useT();

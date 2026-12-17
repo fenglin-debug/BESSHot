@@ -153,6 +153,8 @@ interface ContactCard {
   alias?: string;
 }
 
+export const AUTHOR_QR = "/contact/qr-feishu-50cb1de0.png";
+
 /** 关于页的文案。数字（信源数、收录数、精选数、日报期数）来自站内实时统计，不用写在这里。 */
 export const ABOUT = {
   kicker: `关于 ${SITE.name}`,
@@ -179,7 +181,7 @@ export const ABOUT = {
     name: "风林",
     greeting: ["做过储能系统集成，平时也在一线跑海外储能业务。自己每天要翻大量英文招标与政策消息，干脆做成公开站，帮做开发、售前、采购和投资的同行省点时间。"],
     wechat: { kind: "微信公众号", title: "风林手记", note: "深度拆解海外储能招标机制、电价测算与项目复盘。" },
-    feishu: { kind: "企业微信", title: "储能精选群", note: "每天 08:00 推纯文字晨报 · 禁广告不刷屏 · 同行交流。" },
+    feishu: { kind: "作者微信", title: "链接作者，发现更多储能商机", note: "微信扫码或长按识别二维码" },
   } as null | {
     name: string;
     avatarSourceId?: string | null;

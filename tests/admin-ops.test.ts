@@ -2,6 +2,8 @@
 // step puts its article back into processing; a selected card is not sent again to a group that
 // already got another report of the same fact.
 import { tag, stub } from "./setup.ts";
+import sharp from "sharp";
+import { replaceContactQr } from "@aihot/backend/admin/settings";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { after, test } from "node:test";
@@ -168,19 +170,24 @@ test("legacy contact QR defaults resolve to packed files while preserving upload
   const [previous] = await sql<{ value: unknown }[]>`SELECT value FROM settings WHERE key = 'contact_qr'`;
   const app = await buildApp();
   try {
-    await saveContact({ wechatQr: "/contact/qr-wechat-12345678.png", feishuQr: "/contact/feishu.jpg" }, "test");
-    assert.deepEqual(await loadContact(), {
-      wechatQr: "/contact/qr-wechat-12345678.png",
-      feishuQr: "/contact/qr-feishu.jpg",
-    });
+    await sql`INSERT INTO settings (key, value, updated_by) VALUES ('contact_qr', '{"feishuQr":"/contact/old-group.png"}', 'test')
+              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    assert.equal((await loadContact()).feishuQr, "/contact/qr-feishu-50cb1de0.png");
+    const data = await sharp({ create: { width: 160, height: 160, channels: 3, background: "white" } }).png().toBuffer();
+    const author = await replaceContactQr({ slot: "feishuQr", data }, "test");
+    const both = await replaceContactQr({ slot: "wechatQr", data }, "test");
+    assert.equal(both.feishuQr, author.feishuQr);
+    assert.deepEqual(await loadContact(), both);
+    assert.deepEqual((await app.inject(both.feishuQr!)).rawPayload, data);
+    assert.deepEqual((await app.inject(both.wechatQr!)).rawPayload, data);
 
     await saveContact({ wechatQr: "/contact/wechat.jpg", feishuQr: "/contact/feishu.jpg" }, "test");
     assert.deepEqual(await loadContact(), {
       wechatQr: "/contact/qr-wechat.jpg",
-      feishuQr: "/contact/qr-feishu.jpg",
+      feishuQr: "/contact/qr-feishu-50cb1de0.png",
     });
 
-    for (const url of ["/contact/wechat.jpg", "/contact/feishu.jpg", "/contact/qr-wechat.jpg", "/contact/qr-feishu.jpg"]) {
+    for (const url of ["/contact/wechat.jpg", "/contact/feishu.jpg", "/contact/qr-feishu.jpg", "/contact/qr-wechat.jpg", "/contact/qr-feishu-50cb1de0.png"]) {
       const res = await app.inject({ method: "GET", url });
       assert.equal(res.statusCode, 200, url);
     }

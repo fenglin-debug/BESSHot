@@ -158,7 +158,7 @@ export function registerStatic(app: FastifyInstance) {
     const packed = path.join(BRAND, "contact", file);
     let target = (await stat(uploaded).then(() => true, () => false)) ? uploaded : packed;
     if (target === packed && !(await stat(packed).then(() => true, () => false))) {
-      const legacy = /^(wechat|feishu)\.(png|jpg|jpeg|webp)$/.exec(file);
+      const legacy = /^(?:qr-)?(wechat|feishu)\.(png|jpg|jpeg|webp)$/.exec(file);
       const fallback = legacy ? packCodeFile(legacy[1] as "wechat" | "feishu") : null;
       if (fallback) target = path.join(BRAND, "contact", fallback);
     }

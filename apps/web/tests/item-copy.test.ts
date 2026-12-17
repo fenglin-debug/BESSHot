@@ -67,9 +67,9 @@ before(async () => {
       filters: { region: null, stage: null, tech: null, confirmed: null, q: null },
     };
     if (url.pathname === "/api/site/contact") {
-      return { wechatQr: "/contact/qr-wechat.svg", feishuQr: "/contact/qr-wecom.svg", makerAvatar: null };
+      return { wechatQr: "/contact/qr-wechat.svg", feishuQr: "/contact/qr-author.svg", makerAvatar: null };
     }
-    if (url.pathname === "/contact/qr-wechat.svg" || url.pathname === "/contact/qr-wecom.svg") {
+    if (url.pathname === "/contact/qr-wechat.svg" || url.pathname === "/contact/qr-author.svg") {
       res.setHeader("Content-Type", "image/svg+xml");
       return res.end(qrSvg);
     }
@@ -182,7 +182,23 @@ test("in WeChat, 复制 Markdown copies the article without the async clipboard"
   assert.equal(await page.evaluate(() => (window as { copied?: string }).copied), markdown);
 });
 
-test("feed card share menu works without navigating and HotTopics omits raw heat numbers", async (t) => {
+test("current hotspots put the region after the title and omit trend labels", async (t) => {
+  const page = await chrome.newPage();
+  t.after(() => page.close());
+  await visit(page, web.origin + "/");
+  // HotTopics keeps ranking order and titles without raw heat numbers.
+  const hotSection = page.getByRole("region", { name: "当前热点" });
+  await expect(hotSection).toBeVisible();
+  const hotItems = hotSection.locator("ol li a");
+  await expect(hotItems).toHaveCount(2);
+  await expect(hotItems.nth(0)).toContainText("欧盟大储并网新规落地");
+  await expect(hotItems.nth(1)).toContainText("澳洲储能招标规模创新高");
+  await expect(hotItems.first()).toHaveText(/欧盟大储并网新规落地\s*欧洲$/);
+  await expect(hotItems.nth(1)).toHaveText(/澳洲储能招标规模创新高$/);
+  assert.ok(!(await hotSection.textContent())?.includes("热度"), "HotTopics must not display raw heat numbers");
+});
+
+test("feed card share menu works without navigating", async (t) => {
   const context = await chrome.newContext({ viewport: { width: 1280, height: 900 } });
   t.after(() => context.close());
   await context.addInitScript(() => {
@@ -192,17 +208,10 @@ test("feed card share menu works without navigating and HotTopics omits raw heat
     });
   });
   const page = await context.newPage();
+  // The tracker excludes automated visits. Exercise the reader branch against the local stub.
+  await page.addInitScript(() => Object.defineProperty(navigator, "webdriver", { get: () => false }));
   const start = trackedActions.length;
   await visit(page, `${web.origin}/`);
-
-  // HotTopics keeps ranking order and titles without raw heat numbers.
-  const hotSection = page.getByRole("region", { name: "当前热点" });
-  await expect(hotSection).toBeVisible();
-  const hotItems = hotSection.locator("ol li a");
-  await expect(hotItems).toHaveCount(2);
-  await expect(hotItems.nth(0)).toContainText("欧盟大储并网新规落地");
-  await expect(hotItems.nth(1)).toContainText("澳洲储能招标规模创新高");
-  assert.ok(!(await hotSection.textContent())?.includes("热度"), "HotTopics must not display raw heat numbers");
 
   // FeedItem share button opens menu without navigating to the article.
   const shareBtn = page.getByRole("button", { name: "分享", exact: true }).first();
@@ -230,23 +239,35 @@ test("feed card share menu works without navigating and HotTopics omits raw heat
   await expect.poll(() => trackedActions.slice(start)).toEqual(expect.arrayContaining(["share:item-copy", "share:item-poster-open"]));
 });
 
-test("article page renders only WeCom on explicit subscription and reports QR view event", async (t) => {
+test("article page renders only the author WeChat QR on explicit subscription and reports QR view event", async (t) => {
   const page = await chrome.newPage({ viewport: { width: 1280, height: 900 } });
   t.after(() => page.close());
+  // The tracker excludes automated visits. Exercise the reader branch against the local stub.
+  await page.addInitScript(() => Object.defineProperty(navigator, "webdriver", { get: () => false }));
   const start = trackedActions.length;
   await visit(page, web.origin + path);
 
-  const qr = page.getByRole("img", { name: "企业微信储能精选群二维码", exact: true });
+  const qr = page.getByRole("img", { name: "作者微信二维码", exact: true });
   await expect(qr).toHaveCount(0);
   await page.getByRole("main").getByRole("button", { name: "订阅每日 08:00 日报" }).click();
-  const dialog = page.getByRole("dialog", { name: "企业微信 · 储能精选群" });
+  const dialog = page.getByRole("dialog", { name: "链接作者，发现更多储能商机" });
   await expect(dialog).toBeVisible();
   await expect(qr).toBeVisible();
+  await expect(qr).toHaveAttribute("src", "/contact/qr-author.svg");
   await expect(dialog.getByRole("img", { name: "微信公众号二维码" })).toHaveCount(0);
   await expect.poll(() => trackedActions.slice(start)).toEqual(expect.arrayContaining(["cta:item-join-open", "cta:qr-wecom-view"]));
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
+});
+
+test("about keeps the official account alongside the author WeChat QR", async (t) => {
+  const page = await chrome.newPage();
+  t.after(() => page.close());
+  await visit(page, web.origin + "/about");
+  await expect(page.getByText("链接作者，发现更多储能商机")).toBeVisible();
+  await expect(page.getByAltText("作者微信二维码")).toHaveAttribute("src", "/contact/qr-author.svg");
+  await expect(page.getByAltText("微信公众号二维码")).toHaveAttribute("src", "/contact/qr-wechat.svg");
 });
 
 test("feed exposes clustered reporting and saves a project to the reader watchlist", async (t) => {
@@ -259,10 +280,10 @@ test("feed exposes clustered reporting and saves a project to the reader watchli
   await expect(page.getByRole("region", { name: "当前热点" }).getByText("欧洲", { exact: true })).toBeVisible();
   await expect(page.locator('[aria-label="核心要点"]')).toContainText("长时放电门槛");
 
-  await expect(page.getByRole("img", { name: "企业微信储能精选群二维码", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "作者微信二维码", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "订阅每日 08:00 日报" }).click();
-  const dialog = page.getByRole("dialog", { name: "企业微信 · 储能精选群" });
-  await expect(dialog.getByRole("img", { name: "企业微信储能精选群二维码", exact: true })).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "链接作者，发现更多储能商机" });
+  await expect(dialog.getByRole("img", { name: "作者微信二维码", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
 
   if (await page.getByRole("button", { name: "+ 跟踪此项目" }).count() === 0) return; // Optional tracker disabled in the default site build.

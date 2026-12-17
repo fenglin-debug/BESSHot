@@ -2,7 +2,7 @@ import { ContentWidth } from "../components/ui/ContentWidth";
 import { useState } from "react";
 import { useLoaderData } from "react-router";
 import type { SiteContact } from "@aihot/contracts/site";
-import { ABOUT, POLICY, SEO_TITLES, SITE } from "@aihot/site";
+import { ABOUT, AUTHOR_QR, POLICY, SEO_TITLES, SITE } from "@aihot/site";
 import { ENGLISH } from "@aihot/contracts/english";
 import type { Route } from "./+types/about";
 import { apiGet, cachedPage } from "../lib/api.server";
@@ -63,7 +63,9 @@ function QrCard({ src, kind, title, note }: { src: string; kind: string; title: 
   return (
     <figure className="card flex items-center gap-4 p-4 sm:p-5">
       <img
-        src={fallback ? (kind === ABOUT.maker?.wechat?.kind ? "/contact/qr-wechat.jpg" : "/contact/qr-feishu.jpg") : src}
+        // The image can fail before hydration attaches onError.
+        ref={(img) => { if (img?.complete && !img.naturalWidth && !fallback) setFallback(true); }}
+        src={fallback ? (kind === ABOUT.maker?.wechat?.kind ? "/contact/qr-wechat.jpg" : AUTHOR_QR) : src}
         onError={() => setFallback(true)}
         alt={t(`${kind}二维码`, `${kind} QR code`)}
         width={104}
@@ -84,7 +86,7 @@ export default function AboutPage() {
   const t = useT();
   const locale = useLocale();
   const { contact: loaded } = useLoaderData<typeof loader>();
-  const contact = loaded ?? { makerAvatar: "/contact/avatar.jpg", wechatQr: "/contact/qr-wechat.jpg", feishuQr: "/contact/qr-feishu.jpg" };
+  const contact = loaded ?? { makerAvatar: "/contact/avatar.jpg", wechatQr: "/contact/qr-wechat.jpg", feishuQr: AUTHOR_QR };
   const maker = ABOUT.maker;
 
   const qrCards = maker && locale === "zh"
@@ -93,7 +95,7 @@ export default function AboutPage() {
           ? <QrCard key="wechat" src={contact.wechatQr} kind={maker.wechat.kind} title={maker.wechat.title} note={maker.wechat.note} />
           : null,
         contact?.feishuQr && maker.feishu
-          ? <QrCard key="wecom" src={contact.feishuQr} kind={maker.feishu.kind} title={maker.feishu.title} note={maker.feishu.note} />
+          ? <QrCard key="author" src={contact.feishuQr} kind={maker.feishu.kind} title={maker.feishu.title} note={maker.feishu.note} />
           : null,
       ].filter(Boolean)
     : [];
@@ -148,7 +150,7 @@ export default function AboutPage() {
           <p className="mt-4 text-ui-label leading-[1.7] text-ink-3">
             {t(
               <>
-                商务交流、推荐信源或内容更正：添加企微备注“储能+方向”，或通过
+                商务交流、推荐信源或内容更正：可添加作者微信，或通过
                 <Link viewTransition to="/feedback" className="mx-1 text-accent hover:underline">
                   反馈页
                 </Link>

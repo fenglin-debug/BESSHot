@@ -45,11 +45,11 @@ test("retired AI assistant module has no public API or discovery routes", async 
   }
 });
 
-test("about avatar and both packed QR images are served as JPEG files", async () => {
-  for (const file of ["avatar.jpg", "qr-wechat.jpg", "qr-feishu.jpg"]) {
+test("about avatar and both packed QR images are served with the correct media type", async () => {
+  for (const file of ["avatar.jpg", "qr-wechat.jpg", "qr-feishu-50cb1de0.png"]) {
     const response = await app.inject(`/contact/${file}`);
     assert.equal(response.statusCode, 200, file);
-    assert.match(String(response.headers["content-type"]), /^image\/jpeg/);
+    assert.match(String(response.headers["content-type"]), file.endsWith(".png") ? /^image\/png/ : /^image\/jpeg/);
     assert.ok(response.rawPayload.length > 1000, file);
   }
 });

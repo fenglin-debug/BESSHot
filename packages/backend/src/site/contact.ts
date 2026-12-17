@@ -45,17 +45,18 @@ function normalizeContactQr(slot: "wechat" | "feishu", value: string | null | un
 }
 
 export async function loadContact(): Promise<ContactSettings> {
-  const [row] = await sql<{ value: Partial<ContactSettings> }[]>`SELECT value FROM settings WHERE key = 'contact_qr'`;
+  const [row] = await sql<{ value: Partial<ContactSettings> & { authorWechatQr?: string | null } }[]>`SELECT value FROM settings WHERE key = 'contact_qr'`;
   const stored = row?.value ?? {};
   return {
     wechatQr: normalizeContactQr("wechat", stored.wechatQr),
-    feishuQr: normalizeContactQr("feishu", stored.feishuQr),
+    // Older feishuQr uploads link to a group, never to the author.
+    feishuQr: normalizeContactQr("feishu", stored.authorWechatQr),
   };
 }
 
 /** Saves about-page contact QR paths into settings (`contact_qr`). */
 export async function saveContact(next: ContactSettings, actor: string): Promise<void> {
-  await sql`INSERT INTO settings (key, value, updated_by) VALUES ('contact_qr', ${sql.json({ ...next })}, ${actor})
+  await sql`INSERT INTO settings (key, value, updated_by) VALUES ('contact_qr', ${sql.json({ wechatQr: next.wechatQr, authorWechatQr: next.feishuQr })}, ${actor})
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()`;
 }
 

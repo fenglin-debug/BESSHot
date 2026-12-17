@@ -8,7 +8,8 @@ import { cachedPage, loadOr404, pagePathname } from "../lib/api.server";
 import { pageReuse } from "../lib/page-reuse";
 import { breadcrumbLd, pageMeta } from "../lib/seo";
 import { setChangelogSeen } from "../lib/local-state";
-import { AsideCard, MoreLink, ReadingLayout } from "../components/ui/Page";
+import { ContentWidth } from "../components/ui/ContentWidth";
+import { AsideCard, MoreLink } from "../components/ui/Page";
 import { Inline, dateHeading } from "../features/changelog/text";
 import { PhoneBar } from "../components/shell/PhoneBar";
 import type { Screen } from "../components/shell/screens";
@@ -56,7 +57,7 @@ function ReleaseBody({ lines }: { lines: string[] }) {
     else if (Array.isArray(last)) last.push(line.slice(2));
     else blocks.push([line.slice(2)]);
   }
-  const text = "mt-2 max-w-[52em] text-ui-label-lg leading-[1.8] text-ink-3";
+  const text = "mt-2 text-ui-label-lg leading-[1.8] text-ink-3";
   return blocks.map((b, i) =>
     Array.isArray(b) ? (
       <ul key={i} className={`${text} space-y-1`}>
@@ -155,54 +156,45 @@ export default function ChangelogPage() {
     months.set(date.slice(0, 7), month);
   }
 
-  const aside = (
+  const filters = (
     <>
-      <AsideCard title={t("按类型看", "Filter by type")} className="hidden side:block">
-        <div className="-mx-2 -mb-1">
-          {[null, ...KINDS].map((k) => (
-            <button
-              key={k ?? "all"}
-              type="button"
-              onClick={() => setKind(k)}
-              aria-pressed={kind === k}
-              className={`flex w-full items-center gap-2.5 rounded-control px-2 py-2 text-left text-ui-label-lg transition-colors ${kind === k ? "bg-well font-medium text-ink" : "text-ink-2 hover:bg-bg-sunk hover:text-ink"}`}
-            >
-              <span className={`size-1.5 rounded-full ${k ? KIND_DOT[k] : "bg-ink-2"}`} aria-hidden="true" />
-              <span className="flex-1">{k ? t(KIND_NAMES[k]) : t("全部", "All")}</span>
-              <span className="num text-ui-caption text-ink-4">{k ? data.releases.filter((r) => r.kind === k).length : data.releases.length}</span>
-            </button>
-          ))}
-        </div>
-      </AsideCard>
-      <AsideCard title={t("按月份", "By month")} className="hidden side:block">
-        <nav aria-label={t("按月份", "By month")} className="-mx-2 -mb-1">
-          {[...months.entries()].map(([month, m]) => {
-            const [y, mo] = month.split("-").map(Number) as [number, number];
-            return (
-              <a key={month} href={`#d-${m.first}`} onClick={(e) => jumpTo(e, `d-${m.first}`)} className="flex items-center justify-between rounded-control px-2 py-2 text-ui-label-lg text-ink-2 transition-colors hover:bg-bg-sunk hover:text-ink">
-                {t(`${y} 年 ${mo} 月`, longDateEn(month))}<span className="num text-ui-caption text-ink-4">{t(`${m.count} 条`, String(m.count))}</span>
-              </a>
-            );
-          })}
-        </nav>
-      </AsideCard>
-      <AsideCard title={t("有想法或遇到问题", "Ideas or problems?")}>
-        <p className="text-ui-label leading-[1.75] text-ink-3">{t("想要的功能、用着不顺的地方，都可以在反馈页告诉我们。", "Tell us what you’d like to see or what isn’t working for you.")}</p>
-        <MoreLink size="md" to="/feedback" className="mt-3">
-          {t("去反馈", "Send feedback")}
-        </MoreLink>
-      </AsideCard>
+      <div role="group" aria-label={t("按类型看", "Filter by type")} className="flex flex-wrap gap-1.5">
+        {[null, ...KINDS].map((k) => (
+          <button
+            key={k ?? "all"}
+            type="button"
+            onClick={() => setKind(k)}
+            aria-pressed={kind === k}
+            className={`inline-flex items-center gap-1.5 rounded-control px-2.5 py-2 text-left text-ui-label-lg transition-colors ${kind === k ? "bg-well font-medium text-ink" : "text-ink-2 hover:bg-bg-sunk hover:text-ink"}`}
+          >
+            <span className={`size-1.5 rounded-full ${k ? KIND_DOT[k] : "bg-ink-2"}`} aria-hidden="true" />
+            <span className="flex-1">{k ? t(KIND_NAMES[k]) : t("全部", "All")}</span>
+            <span className="num text-ui-caption text-ink-4">{k ? data.releases.filter((r) => r.kind === k).length : data.releases.length}</span>
+          </button>
+        ))}
+      </div>
+      <nav aria-label={t("按月份", "By month")} className="mt-2 mb-5 flex flex-wrap gap-x-4">
+        {[...months.entries()].map(([month, m]) => {
+          const [y, mo] = month.split("-").map(Number) as [number, number];
+          return (
+            <a key={month} href={`#d-${m.first}`} onClick={(e) => jumpTo(e, `d-${m.first}`)} className="inline-flex items-center gap-2 rounded-control px-2 py-2 text-ui-label-lg text-ink-2 transition-colors hover:bg-bg-sunk hover:text-ink">
+              {t(`${y} 年 ${mo} 月`, longDateEn(month))}<span className="num text-ui-caption text-ink-4">{t(`${m.count} 条`, String(m.count))}</span>
+            </a>
+          );
+        })}
+      </nav>
     </>
   );
 
   return (
     <>
     <PhoneBar back={{ to: "/more", label: t("我的", "Me") }} title={t("更新日志", "Changelog")} />
-    <ReadingLayout aside={aside}>
+    <ContentWidth className="pb-6">
       <header className="pb-6">
         <h1 data-page-title="" className="text-ui-heading-lg font-semibold leading-[1.3] text-ink">{t("更新日志", "Changelog")}</h1>
         <p className="mt-1.5 text-ui-label text-ink-3">{t("新功能、调整、下线，都写在这里。", "New features, improvements and retirements.")}</p>
       </header>
+      {filters}
       {/* Another type: its releases fade in where the last list was. */}
       <div key={kind ?? "all"} className={`space-y-4 ${filtered ? "anim-fade-in" : ""}`}>
         {[...groups.entries()].map(([date, releases]) => {
@@ -210,7 +202,13 @@ export default function ChangelogPage() {
           return <Day key={date} id={`d-${date}`} date={date} releases={releases} />;
         })}
       </div>
-    </ReadingLayout>
+      <AsideCard className="mt-5" title={t("有想法或遇到问题", "Ideas or problems?")}>
+        <p className="text-ui-label leading-[1.75] text-ink-3">{t("想要的功能、用着不顺的地方，都可以在反馈页告诉我们。", "Tell us what you’d like to see or what isn’t working for you.")}</p>
+        <MoreLink size="md" to="/feedback" className="mt-3">
+          {t("去反馈", "Send feedback")}
+        </MoreLink>
+      </AsideCard>
+    </ContentWidth>
     </>
   );
 }

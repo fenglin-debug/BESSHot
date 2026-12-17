@@ -41,9 +41,9 @@ const CONTENT_GROUP_LABELS: Record<ContentGroup, Text> = {
 };
 
 const ACTION_LABELS: Record<string, Text> = {
-  "cta:report-join-open": L("报告页打开入群弹窗", "Report join modal open"),
-  "cta:item-join-open": L("详情页打开入群弹窗", "Item join modal open"),
-  "cta:qr-wecom-view": L("展示企微群二维码", "WeCom QR shown"),
+  "cta:report-join-open": L("报告页打开作者微信弹窗", "Report contact modal open"),
+  "cta:item-join-open": L("详情页打开作者微信弹窗", "Item contact modal open"),
+  "cta:qr-wecom-view": L("展示作者微信二维码", "Author WeChat QR shown"),
   "cta:qr-wechat-view": L("展示公众号二维码", "WeChat MP QR shown"),
   "share:report-copy-brief": L("复制工作群简报", "Copy work-group brief"),
   "share:item-poster-open": L("打开分享海报", "Open item poster"),
@@ -91,7 +91,7 @@ export default function GrowthAdminPage({ loaderData: summary }: { loaderData: G
     <AdminPage
       title={t("增长归因与行为统计", "Growth Attribution & Analytics")}
       subtitle={t(
-        `统计窗口 ${summary.window.startDay} 至 ${summary.window.endDay}（北京时间，近 ${summary.window.days} 天）。匿名访问、漏斗行动与机器出口严格分列，不采集 IP 或用户标识；实际入群与业务对话可导出后与离线台账对照。`,
+        `统计窗口 ${summary.window.startDay} 至 ${summary.window.endDay}（北京时间，近 ${summary.window.days} 天）。匿名访问、漏斗行动与机器出口严格分列，不采集 IP 或用户标识；实际添加好友与业务对话可导出后与离线台账对照。`,
         `Window ${summary.window.startDay} to ${summary.window.endDay} (Beijing time, last ${summary.window.days} days). Anonymous visits, funnel actions, and machine exits are isolated with zero PII; export CSV/JSON to reconcile with offline logs.`,
       )}
       actions={
@@ -160,7 +160,7 @@ export default function GrowthAdminPage({ loaderData: summary }: { loaderData: G
         </h2>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <Stat
-            label={t("打开入群弹窗", "Join Modal Opens")}
+            label={t("打开作者微信弹窗", "Contact Modal Opens")}
             value={num(summary.funnel.modalOpen)}
             hint={t("cta:*-open（不含二维码曝光）", "cta:*-open (excludes QR shown)")}
           />
@@ -168,7 +168,7 @@ export default function GrowthAdminPage({ loaderData: summary }: { loaderData: G
             label={t("二维码展示（合计）", "QR Shown (Total)")}
             value={num(summary.funnel.qrTotalView)}
             hint={t(
-              `企微 ${num(summary.funnel.qrWecomView)} · 公众号 ${num(summary.funnel.qrWechatView)}${qrRate !== null ? ` · 弹窗展示比 ${pct(qrRate)}` : ""}`,
+              `作者微信 ${num(summary.funnel.qrWecomView)} · 公众号 ${num(summary.funnel.qrWechatView)}${qrRate !== null ? ` · 弹窗展示比 ${pct(qrRate)}` : ""}`,
               `WeCom ${num(summary.funnel.qrWecomView)} · WeChat ${num(summary.funnel.qrWechatView)}${qrRate !== null ? ` · ${pct(qrRate)} of opens` : ""}`,
             )}
           />
