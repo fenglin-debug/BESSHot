@@ -2,11 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
 import { IntentLink } from "../ui/IntentLink";
 import { useContainedScroll } from "../ui/Page";
-import { ABOUT, EDITION_TIMES, SITE } from "@aihot/site";
+import { ABOUT, SITE } from "@aihot/site";
 import { RingMark, Wordmark } from "@aihot/site/brand/Logo.tsx";
 import { useHydrated } from "../../lib/hydration";
 import { getReadIds, setChangelogSeen, useChangelogSeen } from "../../lib/local-state";
-import { SubscribeDialog } from "../../features/contact/ContactSheet";
+import { CONTACT_LABEL, SubscribeDialog } from "../../features/contact/ContactSheet";
 import { activeSidebarItem, rail, railIsActive, sidebar, type NavItem } from "./nav";
 import { useScreen } from "./screens";
 import { MoreMenu } from "./MoreMenu";
@@ -17,15 +17,13 @@ import { pagePath, useLocale, useT } from "../../lib/i18n";
 
 function SidebarDigest() {
   const locale = useLocale();
-  const t = useT();
   const [open, setOpen] = useState(false);
   if (locale !== "zh" || !ABOUT.maker?.feishu) return null;
-  const title = t("订阅每日 " + EDITION_TIMES.daily + " 日报", "Subscribe to the " + EDITION_TIMES.daily + " daily briefing");
   return (
     <div className="mx-1 pt-3">
       <button type="button" onClick={() => setOpen(true)}
         className="min-h-9 w-full rounded-control border border-line px-2 text-ui-caption-lg font-medium text-ink-3 hover:border-accent/40 hover:text-accent touch:min-h-11">
-        {title}
+        {CONTACT_LABEL}
       </button>
       <SubscribeDialog open={open} onClose={() => setOpen(false)} />
     </div>
@@ -136,7 +134,7 @@ export function Sidebar({ changelogVersion }: { changelogVersion: string | null 
               const lit = activeSidebarItem(section.items, pathname);
               return (
                 <div key={section.key}>
-                  {section.title ? (
+                  {section.key === "content" ? null : section.title ? (
                     <div className="px-2.5 pb-1 pt-3.5 text-ui-caption-sm text-ink-4">{t(section.title)}</div>
                   ) : (
                     <div className="mx-2.5 mb-2 mt-3.5 border-t border-line" />

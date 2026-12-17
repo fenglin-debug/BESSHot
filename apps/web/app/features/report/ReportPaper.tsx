@@ -8,7 +8,7 @@ import { CardTags, CardThumbnail } from "../feed/CardTags";
 import { clusterSameDayEvents } from "@aihot/contracts/dedup";
 import { formatPowerCapacity } from "@aihot/contracts/units";
 import { beijingDate } from "@aihot/contracts/time";
-import { EDITION_TIMES, REPORTS, SEO_TITLES, SITE, subjectAfter, withSubject } from "@aihot/site";
+import { REPORTS, SEO_TITLES, SITE, subjectAfter, withSubject } from "@aihot/site";
 import { ENGLISH } from "@aihot/contracts/english";
 import { linkMentions, type MentionRun } from "@aihot/contracts/mentions";
 import { sectionLabelIn } from "@aihot/contracts/taxonomy";
@@ -19,7 +19,7 @@ import { Kicker } from "../../components/ui/Kicker";
 import type { OutlineEntry } from "../../components/ui/OutlineSheet";
 import { ArchiveDrawerButton } from "./ReportNav";
 import { formatReportBrief } from "./brief";
-import { hasContactEntry, SubscriptionBar, SubscribeDialog } from "../contact/ContactSheet";
+import { CONTACT_LABEL, hasContactEntry, SubscriptionBar, SubscribeDialog } from "../contact/ContactSheet";
 import { copyText } from "../../lib/clipboard";
 import { reportClick } from "../../lib/clicks";
 import { formatCount } from "../../lib/format.ts";
@@ -92,7 +92,7 @@ function Masthead({ report, index, quiet, availableCoreCount, flashesCount, supp
               onClick={() => { reportClick("cta:report-join-open"); setSubOpen(true); }}
               className="inline-flex h-8 shrink-0 items-center rounded-full border border-accent/40 bg-accent-soft px-3 text-ui-caption-lg font-medium text-accent transition-colors hover:border-accent hover:bg-accent-softer touch:h-11"
             >
-              {t(`订阅 ${EDITION_TIMES.daily} 日报`, `Subscribe ${EDITION_TIMES.daily} Daily`)}
+              {CONTACT_LABEL}
             </button>
           )}
         </div>

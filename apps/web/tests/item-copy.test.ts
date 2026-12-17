@@ -182,7 +182,7 @@ test("in WeChat, 复制 Markdown copies the article without the async clipboard"
   assert.equal(await page.evaluate(() => (window as { copied?: string }).copied), markdown);
 });
 
-test("current hotspots put the region after the title and omit trend labels", async (t) => {
+test("current hotspots put the region after the title and show ranking trends", async (t) => {
   const page = await chrome.newPage();
   t.after(() => page.close());
   await visit(page, web.origin + "/");
@@ -194,7 +194,8 @@ test("current hotspots put the region after the title and omit trend labels", as
   await expect(hotItems.nth(0)).toContainText("欧盟大储并网新规落地");
   await expect(hotItems.nth(1)).toContainText("澳洲储能招标规模创新高");
   await expect(hotItems.first()).toHaveText(/欧盟大储并网新规落地\s*欧洲$/);
-  await expect(hotItems.nth(1)).toHaveText(/澳洲储能招标规模创新高$/);
+  await expect(hotItems.first().getByRole("img", { name: "热度上升" })).toBeVisible();
+  await expect(hotItems.nth(1).getByText("新", { exact: true })).toBeVisible();
   assert.ok(!(await hotSection.textContent())?.includes("热度"), "HotTopics must not display raw heat numbers");
 });
 
@@ -249,7 +250,7 @@ test("article page renders only the author WeChat QR on explicit subscription an
 
   const qr = page.getByRole("img", { name: "作者微信二维码", exact: true });
   await expect(qr).toHaveCount(0);
-  await page.getByRole("main").getByRole("button", { name: "订阅每日 08:00 日报" }).click();
+  await page.getByRole("main").getByRole("button", { name: "获取更多储能情报" }).click();
   const dialog = page.getByRole("dialog", { name: "链接作者，发现更多储能商机" });
   await expect(dialog).toBeVisible();
   await expect(qr).toBeVisible();
@@ -281,7 +282,8 @@ test("feed exposes clustered reporting and saves a project to the reader watchli
   await expect(page.locator('[aria-label="核心要点"]')).toContainText("长时放电门槛");
 
   await expect(page.getByRole("img", { name: "作者微信二维码", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "订阅每日 08:00 日报" }).click();
+  await expect(page.getByRole("navigation", { name: "主导航" }).getByText("内容", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "获取更多储能情报" }).click();
   const dialog = page.getByRole("dialog", { name: "链接作者，发现更多储能商机" });
   await expect(dialog.getByRole("img", { name: "作者微信二维码", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();

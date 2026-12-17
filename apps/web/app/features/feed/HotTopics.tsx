@@ -1,6 +1,6 @@
 import { regionFilterLabel } from "@aihot/contracts/taxonomy";
 import type { HotStripEntry } from "@aihot/contracts/site";
-import { IconArrowRight } from "../../components/icons";
+import { IconArrowRight, IconMinus, IconTrendDown, IconTrendUp } from "../../components/icons";
 import { hotInNav } from "../../components/shell/nav";
 import { Link } from "../../lib/link";
 import { useLocale, useT } from "../../lib/i18n";
@@ -10,6 +10,15 @@ const RANK_COLOR = ["text-ui-body font-black text-rank-1", "text-ui-body font-bl
 
 function hrefOf(e: HotStripEntry): string {
   return e.storyPublicId ? `/story/${e.storyPublicId}` : e.itemId ? `/items/${e.itemId}` : "/hot";
+}
+
+function TrendMark({ trend }: { trend: HotStripEntry["trend"] }) {
+  const t = useT();
+  if (trend === "up") return <IconTrendUp size={14} strokeWidth={2.2} className="text-hot" role="img" aria-hidden={false} aria-label={t("热度上升", "Rising")} />;
+  if (trend === "down") return <IconTrendDown size={14} strokeWidth={2.2} className="text-ink-4" role="img" aria-hidden={false} aria-label={t("热度回落", "Cooling")} />;
+  if (trend === "new") return <span className="rounded-full bg-accent-soft px-1.5 text-ui-micro-8 font-semibold leading-4 text-accent">{t("新", "New")}</span>;
+  if (trend === "unknown") return null; // sources behind on collection: no comparison to show
+  return <IconMinus size={14} strokeWidth={2.2} className="text-ink-4" role="img" aria-hidden={false} aria-label={t("热度持平", "Steady")} />;
 }
 
 export function HotTopics({ entries }: { entries: HotStripEntry[] }) {
@@ -37,13 +46,16 @@ export function HotTopics({ entries }: { entries: HotStripEntry[] }) {
           <li key={e.storyPublicId ?? e.itemId ?? e.rank} className={i >= 3 ? "max-sm:hidden" : undefined}>
             <Link viewTransition
               to={hrefOf(e)}
-              className="group -mx-2 grid min-h-11 sm:min-h-0 touch:min-h-11 grid-cols-[20px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-tile px-2 py-1.5 transition-colors hover:bg-bg-sunk/70 active:bg-bg-sunk sm:gap-x-4 sm:py-2 dark:hover:bg-bg-muted/40"
+              className="group -mx-2 grid min-h-11 sm:min-h-0 touch:min-h-11 grid-cols-[20px_minmax(0,1fr)_24px] items-center gap-x-3 rounded-tile px-2 py-1.5 transition-colors hover:bg-bg-sunk/70 active:bg-bg-sunk sm:gap-x-4 sm:py-2 dark:hover:bg-bg-muted/40"
             >
               <span className={`num text-center leading-none ${RANK_COLOR[i] ?? "text-ui-body-sm font-bold text-rank-rest"}`}>{e.rank}</span>
-              <span className="truncate text-ui-body-sm-plus font-semibold leading-[1.5] text-ink transition-colors group-hover:text-accent lg:text-ui-body-sm">{e.title}</span>
-              {e.regions?.[0] && (
-                <span className="justify-self-end whitespace-nowrap rounded-mark bg-well px-1.5 text-ui-caption-sm font-medium text-ink-3">{regionFilterLabel(e.regions[0], locale)}</span>
-              )}
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate text-ui-body-sm-plus font-semibold leading-[1.5] text-ink transition-colors group-hover:text-accent lg:text-ui-body-sm">{e.title}</span>
+                {e.regions?.[0] && (
+                  <span className="shrink-0 whitespace-nowrap rounded-mark bg-well px-1.5 text-ui-caption-sm font-medium text-ink-3">{regionFilterLabel(e.regions[0], locale)}</span>
+                )}
+              </span>
+              <span className="flex justify-center"><TrendMark trend={e.trend} /></span>
             </Link>
           </li>
         ))}

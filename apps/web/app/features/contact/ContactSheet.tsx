@@ -22,6 +22,7 @@ async function fetchContact(): Promise<SiteContact | null> {
   return inflight;
 }
 
+export const CONTACT_LABEL = "获取更多储能情报";
 export const hasContactEntry = Boolean(ABOUT.maker?.feishu);
 
 function AuthorQr() {
@@ -67,10 +68,10 @@ export function SubscribeDialog({ open, onClose }: { open: boolean; onClose: () 
 export function SubscriptionBar({ showDaily = false }: { showDaily?: boolean }) {
   const [open, setOpen] = useState(false);
   const t = useT();
-  return <div role="region" aria-label={t("日报订阅", "Daily subscription")} className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-well px-4 py-3 text-ui-label text-ink-2">
+  return <div role="region" aria-label={t("储能情报", "Energy storage insights")} className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-well px-4 py-3 text-ui-label text-ink-2">
     <span>{t("每天 08:00 发布储能晨报", "Plain-text storage briefing every day at 08:00")}</span>
     <div className="flex flex-wrap items-center gap-3">
-      {hasContactEntry && <button type="button" onClick={() => { reportClick(showDaily ? "cta:item-join-open" : "cta:report-join-open"); setOpen(true); }} className="h-8 rounded-full border border-accent/40 bg-accent-soft px-3 font-medium text-accent hover:border-accent">订阅每日 08:00 日报</button>}
+      {hasContactEntry && <button type="button" onClick={() => { reportClick(showDaily ? "cta:item-join-open" : "cta:report-join-open"); setOpen(true); }} className="h-8 rounded-full border border-accent/40 bg-accent-soft px-3 font-medium text-accent hover:border-accent">{CONTACT_LABEL}</button>}
       {showDaily && <Link to="/daily" className="text-accent hover:underline">{t("先读今日日报", "Read today's briefing")}</Link>}
     </div>
     <SubscribeDialog open={open} onClose={() => setOpen(false)} />
