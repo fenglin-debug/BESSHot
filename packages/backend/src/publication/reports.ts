@@ -170,6 +170,14 @@ export async function reportIndexRows(kind: ReportKind, limit: number) {
     SELECT key, generated_at, coalesce(issue_number, (row_number() OVER (ORDER BY key))::int) AS issue_number, jsonb_build_object(
       'lead', content->'lead', 'headline', content->'headline', 'title', content->'title',
       'leadItemId', content->'leadItemId', 'highlights', content->'highlights',
+      'flashes', CASE WHEN kind = 'daily' THEN (
+        SELECT coalesce(jsonb_agg(jsonb_build_object('itemId', item->'itemId', 'title', item->'title') ORDER BY ord), '[]'::jsonb)
+        FROM jsonb_array_elements(coalesce(content->'flashes', '[]'::jsonb)) WITH ORDINALITY AS fl(item, ord)
+      ) END,
+      'picks', CASE WHEN kind = 'daily' THEN (
+        SELECT coalesce(jsonb_agg(jsonb_build_object('itemId', item->'itemId', 'title', item->'title') ORDER BY ord), '[]'::jsonb)
+        FROM jsonb_array_elements(coalesce(content->'picks', '[]'::jsonb)) WITH ORDINALITY AS p(item, ord)
+      ) END,
       CASE WHEN kind = 'daily' THEN 'sections' ELSE 'themes' END,
       jsonb_build_array(jsonb_build_object(CASE WHEN kind = 'daily' THEN 'items' ELSE 'storyRefs' END,
         (SELECT coalesce(jsonb_agg(jsonb_build_object('itemId', item->'itemId', 'title', item->'title') ORDER BY ord), '[]'::jsonb)
@@ -217,19 +225,41 @@ function writtenLeadId(content: Record<string, any>, kind: "daily" | "periodic",
  * before the first public one (see {@link unavailableHeadlineIds}); entries read without summaries lead
  * without a paragraph.
  */
+/** First still-public flash on a daily issue when no formal section entry remains public. */
+function flashLead(content: Record<string, any>, gone: Set<string>): Record<string, any> | null {
+  return (content.flashes ?? []).find((f: any) => typeof f?.title === "string" && f.title.trim() && (!f.itemId || !gone.has(String(f.itemId)))) ?? null;
+}
+
+/** First still-public supplementary pick on a daily issue; never promoted to formal leadItemId. */
+function pickLead(content: Record<string, any>, gone: Set<string>): Record<string, any> | null {
+  return (content.picks ?? []).find((p: any) => typeof p?.title === "string" && p.title.trim() && (!p.itemId || !gone.has(String(p.itemId)))) ?? null;
+}
+
 export function issueLead(content: Record<string, any>, kind: "daily" | "periodic", gone: Set<string>): IssueLead | null {
   const candidates = leadCandidates(content, kind);
   if (!candidates.length) {
     const rawTitle = kind === "daily" ? content.lead?.title : periodicHeadline(content);
     const title = typeof rawTitle === "string" ? rawTitle.trim() : "";
     if (title) return { itemId: null, title: formatPowerCapacity(title), leadParagraph: kind === "daily" ? content.lead?.leadParagraph ?? null : null };
-    const flash = (content.flashes ?? []).find((f: any) => typeof f?.title === "string" && f.title.trim() && (!f.itemId || !gone.has(String(f.itemId))));
-    return flash ? { itemId: flash.itemId ? String(flash.itemId) : null, title: formatPowerCapacity(String(flash.title).trim()), leadParagraph: null } : null;
+    const flash = flashLead(content, gone);
+    if (flash) return { itemId: flash.itemId ? String(flash.itemId) : null, title: formatPowerCapacity(String(flash.title).trim()), leadParagraph: typeof flash.summary === "string" ? flash.summary : null };
+    if (kind === "daily") {
+      const pick = pickLead(content, gone);
+      if (pick) return { itemId: null, title: formatPowerCapacity(String(pick.title).trim()), leadParagraph: typeof pick.summary === "string" ? pick.summary : null };
+      if ((content.picks ?? []).length > 0 || (content.flashes ?? []).length > 0) return { itemId: null, title: REPORTS.quiet.title, leadParagraph: null };
+    }
+    return null;
   }
   const first = candidates.find((e) => !e.itemId || !gone.has(String(e.itemId)));
   if (!first) {
-    const fallback = (content.flashes ?? []).find((f: any) => typeof f?.title === "string" && f.title.trim() && (!f.itemId || !gone.has(String(f.itemId))));
-    return fallback ? { itemId: fallback.itemId ? String(fallback.itemId) : null, title: formatPowerCapacity(String(fallback.title).trim()), leadParagraph: null } : null;
+    const fallback = flashLead(content, gone);
+    if (fallback) return { itemId: fallback.itemId ? String(fallback.itemId) : null, title: formatPowerCapacity(String(fallback.title).trim()), leadParagraph: typeof fallback.summary === "string" ? fallback.summary : null };
+    if (kind === "daily") {
+      const pick = pickLead(content, gone);
+      if (pick) return { itemId: null, title: formatPowerCapacity(String(pick.title).trim()), leadParagraph: typeof pick.summary === "string" ? pick.summary : null };
+      return { itemId: null, title: REPORTS.quiet.title, leadParagraph: null };
+    }
+    return null;
   }
   const lead = { itemId: first.itemId ? String(first.itemId) : null, title: formatPowerCapacity(String(first.title ?? "").trim()) };
   const writtenId = content.leadItemId ? null : writtenLeadId(content, kind);
@@ -254,13 +284,27 @@ async function dailyLeads(rows: Array<{ key: string; content: Record<string, any
   const leads = new Map(rows.map((r) => [r.key, issueLead(r.content, "daily", gone)]));
   const replacements = rows.flatMap((r) => {
     const lead = leads.get(r.key);
-    return lead?.itemId && lead.leadParagraph === null && (r.content.leadItemId || writtenLeadId(r.content, "daily"))
-      ? [{ key: r.key, item_id: lead.itemId }] : [];
+    if (!lead || lead.leadParagraph !== null) return [];
+    if (lead.itemId) {
+      const fromFlash = flashLead(r.content, gone)?.itemId === lead.itemId;
+      if (fromFlash || r.content.leadItemId || writtenLeadId(r.content, "daily")) {
+        return [{ key: r.key, item_id: lead.itemId }];
+      }
+      return [];
+    }
+    const pick = pickLead(r.content, gone);
+    if (pick?.itemId && formatPowerCapacity(String(pick.title).trim()) === lead.title) {
+      return [{ key: r.key, item_id: String(pick.itemId) }];
+    }
+    return [];
   });
   if (!replacements.length) return leads;
   const paragraphs = await sql<{ key: string; summary: string | null }[]>`
-    SELECT r.key, (SELECT i->>'summary' FROM jsonb_path_query(r.content, '$.sections[*].items[*]') i
-      WHERE i->>'itemId' = wanted.item_id LIMIT 1) AS summary
+    SELECT r.key, coalesce(
+      (SELECT i->>'summary' FROM jsonb_path_query(r.content, '$.sections[*].items[*]') i WHERE i->>'itemId' = wanted.item_id LIMIT 1),
+      (SELECT i->>'summary' FROM jsonb_path_query(r.content, '$.flashes[*]') i WHERE i->>'itemId' = wanted.item_id LIMIT 1),
+      (SELECT i->>'summary' FROM jsonb_path_query(r.content, '$.picks[*]') i WHERE i->>'itemId' = wanted.item_id LIMIT 1)
+    ) AS summary
     FROM reports r JOIN jsonb_to_recordset(${sql.json(replacements)}) AS wanted(key text, item_id text) ON wanted.key = r.key
     WHERE r.kind = 'daily'`;
   for (const p of paragraphs) leads.get(p.key)!.leadParagraph = p.summary;
@@ -304,7 +348,10 @@ function periodicHeadline(content: Record<string, any>): string | null {
 
 /** Check only the first possible lead of each report; advance reports whose candidate was withdrawn. */
 export async function unavailableHeadlineIds(rows: Array<{ content: Record<string, any> }>, kind: "daily" | "periodic"): Promise<Set<string>> {
-  const reports = rows.map((r) => leadCandidates(r.content, kind)).filter((items) => items.length > 0);
+  const reports = rows.map((r) => [
+    ...leadCandidates(r.content, kind),
+    ...(kind === "daily" ? [...(r.content.flashes ?? []), ...(r.content.picks ?? [])] : []),
+  ]).filter((items) => items.length > 0);
   const gone = new Set<string>();
   const checked = new Set<string>();
   while (true) {
@@ -492,9 +539,11 @@ function issueAsShown(kind: ReportKind, c: Record<string, any>, avail: Map<strin
   const gone = goneIn(avail);
   const hasCitedLead = !!c.leadItemId || !!writtenLeadId(c, kind === "daily" ? "daily" : "periodic");
   const named = hasCitedLead ? issueLead(c, kind === "daily" ? "daily" : "periodic", gone) : null;
+  const entryIds = new Set(all.map((x) => x.itemId).filter(Boolean));
+  const entryHighlights = highlights.filter((x) => x.itemId && entryIds.has(x.itemId));
   const leadItem = hasCitedLead
     ? all.find((x) => x.itemId === named?.itemId)
-    : kind === "daily" ? leadItemOf(c.lead?.title, highlights, all) : (highlights.find((x) => x.available) ?? all.find((x) => x.available));
+    : kind === "daily" ? leadItemOf(c.lead?.title, entryHighlights, all) : (highlights.find((x) => x.available) ?? all.find((x) => x.available));
   const leadItemId = (kind === "daily" || c.leadItemId) && leadItem?.available ? leadItem.itemId : null;
   return { sections, all, highlights, flashes, gone, hasCitedLead, named, leadItem, leadItemId };
 }
@@ -509,16 +558,23 @@ export async function loadReport(kind: ReportKind, key: string): Promise<ReportD
   const c = r.content;
   const avail = await issueAvailability(c);
   const { sections, all, highlights, flashes, gone, hasCitedLead, named, leadItem, leadItemId } = issueAsShown(kind, c, avail);
-  const text = [c.lead?.leadParagraph ?? "", c.overview ?? "", ...all.flatMap((i: ReportCitation) => [`${i.title}${i.summary ?? ""}`, ...(i.related ?? []).map((r) => r.title)])].join("");
+  const allIds = new Set(all.map((i) => i.itemId).filter(Boolean));
+  const extraHighlights = highlights.filter((h) => !h.itemId || !allIds.has(h.itemId));
+  const availableAll = all.filter((i) => i.available);
+  const availableFlashes = flashes.filter((f) => f.available);
+  const availableExtra = extraHighlights.filter((h) => h.available);
+  const text = [c.lead?.leadParagraph ?? "", c.overview ?? "", ...[...availableAll, ...availableFlashes, ...availableExtra].flatMap((i: ReportCitation) => [`${i.title}${i.summary ?? ""}`, ...(i.related ?? []).map((r) => r.title)])].join("");
   const period = kind === "daily" ? null : periodOverview(c, kind, gone);
   const overview = kind === "daily" ? c.overview ?? null : period!.text;
   // An earlier weekly's or monthly's picture is captioned with the item it comes from.
   const [{ prev, next }, picture] = await Promise.all([neighbors(kind, key), leadItem?.itemId && leadItem.available ? leadCover(leadItem.itemId) : null]);
   const cover = picture && leadItem ? { ...picture, caption: kind === "daily" || c.leadItemId ? null : leadItem.title } : null;
   const headline = kind === "daily" ? null : periodicHeadline(c);
+  const fallbackLead = !hasCitedLead && kind === "daily" && !c.lead ? issueLead(c, "daily", gone) : null;
   const lead = hasCitedLead
     ? (named ? { title: named.title, leadParagraph: (kind === "daily" ? named.leadParagraph : overview) ?? "" } : null)
-    : kind === "daily" ? c.lead ?? null
+    : kind === "daily"
+      ? (c.lead ?? (fallbackLead ? { title: fallbackLead.title, leadParagraph: fallbackLead.leadParagraph ?? "" } : null))
       : c.lead ? { ...c.lead, leadParagraph: overview ?? "" } : (headline ? { title: headline, leadParagraph: overview ?? "" } : null);
   const title = kind === "daily" ? `${withSubject("日报")} · ${key}`
     : String((hasCitedLead && c.title === headline ? named?.title : c.title) ?? (kind === "weekly" ? `${SITE.name} 周报 · ${key}` : `${SITE.name} 月报 · ${key}`));
@@ -537,14 +593,16 @@ export async function loadReport(kind: ReportKind, key: string): Promise<ReportD
     cover,
     metrics: {
       ...c.metrics,
-      ...(c.metrics?.firstPartyEvents !== undefined ? { firstPartyEvents: all.filter((i) => i.firstParty).length } : {}),
+      ...(c.metrics?.totalEvents !== undefined ? { totalEvents: availableAll.length } : {}),
+      ...(c.metrics?.firstPartyEvents !== undefined ? { firstPartyEvents: availableAll.filter((i) => i.firstParty).length } : {}),
+      ...(c.metrics?.modelsReleased !== undefined && availableAll.length === 0 ? { modelsReleased: 0 } : {}),
       ...(c.metrics?.sourcesCount !== undefined ? { sourcesCount: citedSources(c, kind === "daily" ? "daily" : "periodic", avail) } : {}),
     },
     readingMinutes: readingMinutes(text),
     prev,
     next,
     // The texts the issue's page draws: its lead, overview and each section's summary and stories.
-    mentions: await mentionsIn([lead?.leadParagraph, overview, ...sections.flatMap((s) => [s.summary, ...s.items.map((i) => i.summary)])]),
+    mentions: await mentionsIn([lead?.leadParagraph, overview, ...sections.flatMap((s) => [s.summary, ...s.items.map((i) => i.summary)]), ...flashes.map((i) => i.summary), ...extraHighlights.map((i) => i.summary)]),
   };
   return period?.composed ? Object.assign(detail, { [COMPOSED_OVERVIEW]: period.composed }) : detail;
 }
@@ -650,7 +708,7 @@ export async function dailyWithNotes(date: string | "latest") {
   const metadata = (i: any) => citationMetadata(i, avail.get(i.itemId));
   const links = (i: any) => ({ aihot: i.itemId ? itemUrl(i.itemId) : null, original: metadata(i).sourceUrl });
   const url = dailyUrl(r.key);
-  const lead = c.lead || c.leadItemId ? issueLead(c, "daily", goneIn(avail)) : null;
+  const lead = c.lead || c.leadItemId || picks.length || (c.flashes ?? []).length ? issueLead(c, "daily", goneIn(avail)) : null;
   // 今日看点 as the page lists them after the lead: the entries its highlights name and the reports a thin
   // issue was filled with (picks), else its first entries; withdrawn ones are left out, as everywhere in v1.
   const named: string[] = c.highlights?.length ? c.highlights : items.slice(0, 3).map((i: any) => i.itemId);
@@ -737,6 +795,10 @@ export async function feedIssues(kind: ReportKind, limit: number): Promise<FeedI
     ? await sql<{ key: string; generated_at: Date; content: Record<string, any> }[]>`
       SELECT key, generated_at, jsonb_build_object(
         'lead', content->'lead', 'leadItemId', content->'leadItemId', 'highlights', content->'highlights',
+        'flashes', (SELECT coalesce(jsonb_agg(jsonb_build_object('itemId', i->'itemId', 'title', i->'title') ORDER BY ord), '[]'::jsonb)
+          FROM jsonb_array_elements(coalesce(content->'flashes', '[]'::jsonb)) WITH ORDINALITY AS fl(i, ord)),
+        'picks', (SELECT coalesce(jsonb_agg(jsonb_build_object('itemId', i->'itemId', 'title', i->'title') ORDER BY ord), '[]'::jsonb)
+          FROM jsonb_array_elements(coalesce(content->'picks', '[]'::jsonb)) WITH ORDINALITY AS p(i, ord)),
         'sections', (SELECT coalesce(jsonb_agg(jsonb_build_object('key', s->'key', 'label', s->'label', 'items',
           (SELECT coalesce(jsonb_agg(jsonb_build_object('itemId', i->'itemId', 'title', i->'title') ORDER BY ord), '[]'::jsonb)
            FROM jsonb_array_elements(coalesce(s->'items', '[]'::jsonb)) WITH ORDINALITY AS e(i, ord))) ORDER BY sord), '[]'::jsonb)
@@ -752,7 +814,10 @@ export async function feedIssues(kind: ReportKind, limit: number): Promise<FeedI
           FROM jsonb_array_elements(coalesce(content->'themes', '[]'::jsonb)) WITH ORDINALITY AS x(t, tord))) AS content
       FROM reports WHERE kind = ${kind} ORDER BY key DESC LIMIT ${limit}`;
   const shape = kind === "daily" ? "daily" : "periodic";
-  const gone = await unavailableIds(rows.flatMap((r) => entriesOf(r.content, shape).map((i) => i.itemId)));
+  const gone = await unavailableIds(rows.flatMap((r) => [
+    ...entriesOf(r.content, shape),
+    ...(kind === "daily" ? [...(r.content.flashes ?? []), ...(r.content.picks ?? [])] : []),
+  ].map((i) => i.itemId)));
   const leads = kind === "daily" ? await dailyLeads(rows, gone) : null;
   return rows.map((r) => {
     const lead = leads ? leads.get(r.key) : issueLead(r.content, shape, gone);
@@ -760,17 +825,26 @@ export async function feedIssues(kind: ReportKind, limit: number): Promise<FeedI
       ? (r.content.sections ?? []).map((s: any) => ({ ...(typeof s.key === "string" ? { key: s.key } : {}), label: s.label, items: s.items }))
       : (r.content.themes ?? []).map((t: any) => ({ label: t.heading, items: t.storyRefs }));
     const period = kind === "daily" ? null : periodOverview(r.content, kind, gone);
+    const sections = groups.map((g) => ({
+      ...(g.key ? { key: g.key } : {}),
+      label: String(g.label),
+      items: (g.items ?? []).filter((i) => i.itemId && !gone.has(i.itemId)).map((i) => ({ id: String(i.itemId), title: formatPowerCapacity(String(i.title)) })),
+    })).filter((s) => s.items.length > 0);
+    if (kind === "daily") {
+      const flashes = (r.content.flashes ?? []).filter((i: any) => i.itemId && !gone.has(i.itemId))
+        .map((i: any) => ({ id: String(i.itemId), title: formatPowerCapacity(String(i.title)) }));
+      if (flashes.length > 0) sections.push({ label: "快讯", items: flashes });
+      const picks = (r.content.picks ?? []).filter((i: any) => i.itemId && !gone.has(i.itemId))
+        .map((i: any) => ({ id: String(i.itemId), title: formatPowerCapacity(String(i.title)) }));
+      if (picks.length > 0) sections.push({ label: sections.length > 0 ? "补充动态" : "值得关注的动态", items: picks });
+    }
     const issue: FeedIssue = {
       key: r.key,
       generatedAt: r.generated_at,
       headline: lead?.title ?? null,
       leadParagraph: period ? period.text : lead?.leadParagraph ?? null,
       leadItemId: typeof r.content.leadItemId === "string" && !gone.has(r.content.leadItemId) ? r.content.leadItemId : null,
-      sections: groups.map((g) => ({
-        ...(g.key ? { key: g.key } : {}),
-        label: String(g.label),
-        items: (g.items ?? []).filter((i) => i.itemId && !gone.has(i.itemId)).map((i) => ({ id: String(i.itemId), title: formatPowerCapacity(String(i.title)) })),
-      })).filter((s) => s.items.length > 0),
+      sections,
     };
     return period?.composed ? Object.assign(issue, { [COMPOSED_OVERVIEW]: period.composed }) : issue;
   });

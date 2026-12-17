@@ -9,15 +9,19 @@ function itemKey(c: ReportCitation): string {
   return c.itemId ?? (c.sourceUrl || c.title);
 }
 
-/** Picks up to `limit` distinct available items in reading priority order: lead, highlights, section stories, then flashes. */
+/** Picks up to `limit` distinct available items in canonical daily order: lead, core highlights, sections, flashes, then supplementary picks. */
 export function selectBriefItems(report: ReportDetail, limit = BRIEF_LIMIT): ReportCitation[] {
   const allSectionItems = report.sections.flatMap((s) => s.items);
+  const sectionKeys = new Set(allSectionItems.map(itemKey));
+  const coreHighlights = report.highlights.filter((c) => sectionKeys.has(itemKey(c)));
+  const supplementaryPicks = report.highlights.filter((c) => !sectionKeys.has(itemKey(c)));
   const lead = report.leadItemId ? allSectionItems.find((c) => c.itemId === report.leadItemId && c.available) : undefined;
   const ordered: ReportCitation[] = [
     ...(lead ? [lead] : []),
-    ...report.highlights,
+    ...coreHighlights,
     ...allSectionItems,
     ...report.flashes,
+    ...supplementaryPicks,
   ];
   const seen = new Set<string>();
   const picked: ReportCitation[] = [];

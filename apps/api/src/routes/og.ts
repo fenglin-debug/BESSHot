@@ -108,23 +108,42 @@ function registerIn(app: FastifyInstance, lang: Locale) {
     const found = await loadReport(kind, key);
     if (!found) return notFound(reply);
     const r = en ? await english.inEnglish(found, english.reportHeading) : found;
-    const count = r.sections.reduce((n, s) => n + s.items.length, 0);
+    const count = r.sections.reduce((n, s) => n + s.items.filter((i) => i.available).length, 0);
+    const flashesCount = count === 0 && r.kind === "daily" ? r.flashes.filter((f) => f.available).length : 0;
+    const sectionIds = new Set(r.sections.flatMap((s) => s.items.map((i) => i.itemId)).filter(Boolean));
+    const picksCount = count === 0 && r.kind === "daily"
+      ? r.highlights.filter((h) => h.available && (!h.itemId || !sectionIds.has(h.itemId))).length
+      : 0;
     // A quiet day's issue (REPORTS.quiet) has nothing to count.
     if (en) {
       const unit = count === 1 ? ENGLISH!.reports.entry.one : ENGLISH!.reports.shareUnit;
+      const meta = count > 0
+        ? `${count} ${unit} · ${r.readingMinutes} min read`
+        : flashesCount > 0
+          ? `${flashesCount} ${flashesCount === 1 ? "brief" : "briefs"} · ${r.readingMinutes} min read`
+          : picksCount > 0
+            ? `${picksCount} notable ${picksCount === 1 ? "update" : "updates"} · ${r.readingMinutes} min read`
+            : null;
       return send(req, reply, {
         kicker: `${withSubject(REPORT_NAMES_EN[r.kind])} · ${reportDateLabelEn(r.kind, r.key)}`,
         title: r.lead?.title ?? r.title,
         subtitle: r.lead?.leadParagraph ?? r.overview,
-        meta: count > 0 ? `${count} ${unit} · ${r.readingMinutes} min read` : null,
+        meta,
         lang: "en",
       }, 3600, CONTENT_IMAGE_CACHE);
     }
+    const meta = count > 0
+      ? `${count} ${REPORTS.shareUnit} · 约 ${r.readingMinutes} 分钟读完`
+      : flashesCount > 0
+        ? `${flashesCount} 条快讯 · 约 ${r.readingMinutes} 分钟读完`
+        : picksCount > 0
+          ? `${picksCount} 条值得关注的动态 · 约 ${r.readingMinutes} 分钟读完`
+          : null;
     return send(req, reply, {
       kicker: `${withSubject(REPORT_NAMES[r.kind])} · ${reportDateLabel(r.kind, r.key)}`,
       title: r.lead?.title ?? r.title,
       subtitle: r.lead?.leadParagraph ?? r.overview,
-      meta: count > 0 ? `${count} ${REPORTS.shareUnit} · 约 ${r.readingMinutes} 分钟读完` : null,
+      meta,
     }, 3600, CONTENT_IMAGE_CACHE);
   });
 

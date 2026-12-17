@@ -17,7 +17,7 @@ import { sql } from "../db.ts";
 import { currentSignals } from "../events/hot.ts";
 import { pickRepresentative, representativePriority, REPRESENTATIVE_COLUMNS, type RepresentativeIdentity } from "../publication/representative.ts";
 import { factSources } from "../publication/coverage.ts";
-import { evidenceCondition, listedCondition, ownFactEvidenceCondition } from "../publication/scope.ts";
+import { compositeCondition, evidenceCondition, listedCondition, ownFactEvidenceCondition } from "../publication/scope.ts";
 
 export interface ReportSectionDef { key: string; label: string }
 
@@ -84,7 +84,7 @@ export interface DailyEntry extends ReportEntry {
   related?: RelatedReport[];
   /** The latest earlier issue that covered this event. */
   followUp?: string;
-  /** Carried for its official post and independent coverage, though none of its reports was selected. */
+  /** Carried in the daily without a selected report. */
   fillIn?: true;
 }
 
@@ -227,8 +227,8 @@ export async function periodEntries(startDate: string, endDate: string): Promise
     id: String(it.itemId),
     key: issue.key,
     sources: Number(it.sources) || 1,
-    lead: issue.content.leadItemId === it.itemId,
-    highlight: (issue.content.highlights ?? []).includes(it.itemId),
+    lead: issue.content.leadItemId === it.itemId && it.fillIn !== true,
+    highlight: (issue.content.highlights ?? []).includes(it.itemId) && it.fillIn !== true,
   }))));
   if (carried.length === 0) return { entries: [], issues: issues.length, hasEntries: false };
   const rows = await sql<ReportRow[]>`
@@ -259,21 +259,25 @@ export function citedIn(content: Record<string, any>): Array<Record<string, any>
   return [...entries, ...entries.flatMap((e: any) => e.related ?? [])];
 }
 
-/** A report a thin issue's highlights are filled with scored at least what any source needs to be selected. */
-const PICK_FLOOR = Math.min(...Object.values(SELECTION.thresholds));
+export const DAILY_HIGHLIGHTS = 3;
+/** Soft target for total items on a daily issue (core entries plus supplementary picks). */
+export const DAILY_TARGET = 3;
 
 /**
- * Reports to fill a thin issue's highlights with (a weekend's issue often carries a single entry): the
- * window's best scored editorial reports the editors did not select, best first (then the earlier), one per
- * event, none of an event this issue or the week's issues carried or their highlights showed, and none
- * scored below PICK_FLOOR. Every selected report is already a candidate of its own issue (periodReports),
- * which may be the next one; and what highlights showed never keeps a report out of a later issue's body
- * (citedIn leaves them out): a report confirmed after the cutoff, or an official post on the same news, is
- * carried in full there. A report withdrawn later stays cited and is shown as withdrawn, as an entry is.
+ * Supplementary updates to fill a thin or zero-core daily up to DAILY_TARGET: public, non-backfill,
+ * completed-grouping, non-composite editorial reports meeting their tier's dailyPickThresholds, excluding
+ * selected items, pending/rejected selection candidates, and items marked as adding no value. Grouped by
+ * event (preferring the most authoritative representative), ranked by best score then earliest time, capped
+ * at PER_SOURCE combined with the core entries, and deduplicated against this issue and the past 7 days'
+ * dailies (including prior picks). Supplementary picks stay out of sections/weekly/monthly and never block
+ * a later formal selection of the same event.
  */
-export async function dailyPicks(date: string, start: Date, end: Date, issue: EditionEntry[], count: number): Promise<ReportEntry[]> {
+export async function dailyPicks(date: string, start: Date, end: Date, main: EditionEntry[], flashes: EditionEntry[], count: number): Promise<ReportEntry[]> {
   if (count <= 0) return [];
+  const thresholds = Object.entries(SELECTION.dailyPickThresholds ?? SELECTION.thresholds).map(([tier, floor]) => ({ tier, floor }));
+  if (!thresholds.length) return [];
   const memory = await dailyMemory(date, true);
+  const issue = [...main, ...flashes];
   const cited = issue.flatMap((e) => [e.entry, ...(e.entry.related ?? [])]);
   const keys = new Set([...memory.keys, ...cited.flatMap((c) => [c.factId, `a:${c.itemId}`]).filter((k): k is string => !!k)]);
   const storyIds = new Set<number>([...memory.stories.keys(), ...issue.map((e) => e.storyId).filter((id): id is number => id !== null)]);
@@ -281,19 +285,40 @@ export async function dailyPicks(date: string, start: Date, end: Date, issue: Ed
   const rows = await sql<ReportRow[]>`
     SELECT ${REPORT_FIELDS}
     FROM publications p JOIN sources s ON s.id = p.source_id
+    JOIN jsonb_to_recordset(${sql.json(thresholds)}) AS pt(tier text, floor numeric) ON pt.tier = s.tier
     LEFT JOIN facts f ON f.id = p.fact_id AND ${ownFactEvidenceCondition()}
     ${LIVE_STORY_JOIN}
-    WHERE ${listedCondition(end)} AND NOT p.selected AND s.participation_mode = 'editorial' AND NOT p.backfill
-      AND p.timeline_at >= ${start} AND p.timeline_at < ${end} AND p.score >= ${PICK_FLOOR}
+    WHERE ${listedCondition(end)} AND NOT p.selected AND NOT p.selection_candidate
+      AND s.participation_mode = 'editorial' AND NOT p.backfill
+      AND p.timeline_at >= ${start} AND p.timeline_at < ${end} AND p.score >= pt.floor
+      AND nullif(btrim(p.title), '') IS NOT NULL AND nullif(btrim(p.summary), '') IS NOT NULL
+      AND NOT ${compositeCondition()}
+      AND EXISTS (SELECT 1 FROM articles a WHERE a.id = p.article_id AND a.grouping_status = 'complete'
+        AND a.selection_adds_value IS NOT FALSE)
     ORDER BY p.score DESC, p.timeline_at, p.article_id`;
+  const fresh = rows.filter((r) => {
+    if (keys.has(factKeyOf(r)) || keys.has(`a:${r.id}`)) return false;
+    if (r.story_id !== null && (storyIds.has(r.story_id) || (r.story_public_id && storyPublicIds.has(r.story_public_id)))) return false;
+    return true;
+  });
+  const byEvent = groupBy(fresh, (r) => (r.story_id === null ? factKeyOf(r) : `s:${r.story_id}`));
+  const rankedEvents = [...byEvent.values()]
+    .map((members) => ({
+      members,
+      bestScore: Math.max(...members.map((m) => Number(m.score ?? 0))),
+      earliestAt: Math.min(...members.map((m) => m.timeline_at.getTime())),
+      repId: pickRepresentative(members).id,
+    }))
+    .sort((a, b) => b.bestScore - a.bestScore || a.earliestAt - b.earliestAt || a.repId.localeCompare(b.repId));
+  const perSource = new Map<string, number>();
+  for (const e of main) perSource.set(e.entry.sourceId, (perSource.get(e.entry.sourceId) ?? 0) + 1);
   const picks: ReportEntry[] = [];
-  const events = new Set<string>();
-  for (const r of rows) {
-    const event = r.story_id === null ? factKeyOf(r) : `s:${r.story_id}`;
-    if (events.has(event) || keys.has(factKeyOf(r)) || keys.has(`a:${r.id}`)) continue;
-    if (r.story_id !== null && (storyIds.has(r.story_id) || (r.story_public_id && storyPublicIds.has(r.story_public_id)))) continue;
-    events.add(event);
-    picks.push(reportEntry(r));
+  for (const group of rankedEvents) {
+    const eligible = group.members.filter((m) => (perSource.get(m.source_id) ?? 0) < PER_SOURCE);
+    if (!eligible.length) continue;
+    const chosen = pickRepresentative(eligible);
+    perSource.set(chosen.source_id, (perSource.get(chosen.source_id) ?? 0) + 1);
+    picks.push(reportEntry(chosen));
     if (picks.length === count) break;
   }
   return picks;
@@ -401,6 +426,7 @@ export async function dailyEdition(date: string, start: Date, end: Date): Promis
     ...missed.map((m) => ({ ...m, selected: false })),
   ];
   const kept = raw.filter((f) => !memory.keys.has(f.key) && !f.rows.some((r) => memory.keys.has(`a:${r.id}`)));
+  const repeatsSuppressed = raw.length - kept.length;
   const factIds = [...new Set(kept.map((f) => f.rows[0]!.fact_id).filter((id): id is number => id !== null))];
   const sourcesOf = await factSources(factIds, end);
   const facts: Fact[] = kept.map((f) => {
@@ -463,7 +489,7 @@ export async function dailyEdition(date: string, start: Date, end: Date): Promis
   entries.sort((a, b) => b.importance - a.importance || a.entry.itemId.localeCompare(b.entry.itemId));
   return {
     entries,
-    stats: { judgedReports: judged, selectedReports: selected.length, facts: raw.length, repeatsSuppressed: raw.length - kept.length, fillIns: kept.filter((f) => !f.selected).length, events: entries.length },
+    stats: { judgedReports: judged, selectedReports: selected.length, facts: kept.length + repeatsSuppressed, repeatsSuppressed, fillIns: kept.filter((f) => !f.selected).length, events: entries.length },
   };
 }
 

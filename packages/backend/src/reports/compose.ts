@@ -17,7 +17,7 @@ import { chatJson } from "../providers/llm.ts";
 import { completeReceipt } from "../providers/receipts.ts";
 import { shutdownSignal } from "../lib/shutdown.ts";
 import { emit } from "../modules.ts";
-import { arrangeDaily, candidates, dailyEdition, dailyPicks, periodEntries, readyDailyWindows, sectionKeyOf, SECTIONS, type Candidate, type EditionEntry } from "./edition.ts";
+import { arrangeDaily, candidates, DAILY_HIGHLIGHTS, DAILY_TARGET, dailyEdition, dailyPicks, periodEntries, readyDailyWindows, sectionKeyOf, SECTIONS, type Candidate, type EditionEntry } from "./edition.ts";
 
 export const REPORT_VERSION = promptVersion("report-period", "report-period-sections", "report-period-no-sections");
 
@@ -85,9 +85,6 @@ function windowPoint(at: Date): string {
   return `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日 ${beijingTime(at)}`;
 }
 
-/** The highlights a daily's front page lists after its lead (今日看点). */
-const DAILY_HIGHLIGHTS = 3;
-
 function dailyWindow(date: string) {
   const end = beijingAt(date, EDITION_TIMES.daily);
   return { key: date, start: new Date(end.getTime() - 86400000), end };
@@ -112,12 +109,17 @@ export async function composeDaily(date: string, reason?: string): Promise<{ key
   const issue = arrangeDaily(edition.entries);
   const [lead, ...rest] = issue.main;
   const highlights = rest.slice(0, DAILY_HIGHLIGHTS).map((e) => e.entry.itemId);
-  const picks = lead ? await dailyPicks(date, start, end, [...issue.main, ...issue.flashes], DAILY_HIGHLIGHTS - highlights.length) : [];
+  const need = Math.max(0, DAILY_TARGET - issue.main.length);
+  const picks = edition.stats.judgedReports > 0 && need > 0
+    ? await dailyPicks(date, start, end, issue.main, issue.flashes, need)
+    : [];
   const content = {
     date,
     lead: lead
       ? { title: lead.entry.title, leadParagraph: lead.entry.summary }
-      : { title: REPORTS.quiet.title, leadParagraph: REPORTS.quiet.paragraph.replace("{start}", windowPoint(start)).replace("{end}", windowPoint(end)) },
+      : picks.length > 0
+        ? null
+        : { title: REPORTS.quiet.title, leadParagraph: REPORTS.quiet.paragraph.replace("{start}", windowPoint(start)).replace("{end}", windowPoint(end)) },
     leadItemId: lead?.entry.itemId ?? null,
     highlights: [...highlights, ...picks.map((p) => p.itemId)],
     ...(picks.length ? { picks } : {}),
@@ -128,7 +130,7 @@ export async function composeDaily(date: string, reason?: string): Promise<{ key
     metrics: dailyMetrics(issue.main),
     windowStart: start.toISOString(),
     windowEnd: end.toISOString(),
-    generator: { version: REPORT_VERSION, ...edition.stats, ...issue.stats },
+    generator: { version: REPORT_VERSION, ...edition.stats, ...issue.stats, picks: picks.length },
   };
   await saveReport("daily", date, start, end, content, reason, []);
   return { key: date, entries: issue.main.length };

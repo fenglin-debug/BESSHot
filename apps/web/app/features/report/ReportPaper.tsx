@@ -39,13 +39,30 @@ function ReportTags({ c, title, summary }: { c?: ReportCitation | null; title: s
   return <CardTags input={{ title, summary, region: c?.region ?? null, tags: c?.tags, cardTagKeys: c?.cardTagKeys }} base="/all" report />;
 }
 
-function Masthead({ report, index, quiet }: { report: ReportDetail; index: ReportNavigationEntry[]; quiet: boolean }) {
+function Masthead({ report, index, quiet, availableCoreCount, flashesCount, supplementaryCount }: { report: ReportDetail; index: ReportNavigationEntry[]; quiet: boolean; availableCoreCount: number; flashesCount: number; supplementaryCount: number }) {
   const locale = useLocale();
   const t = useT();
   const [subOpen, setSubOpen] = useState(false);
   const groups = archiveGroups(report.kind, index, locale);
   const reportTitleLabel = t(withSubject(REPORT_NAMES[report.kind]), `${SITE.subject} ${kindName(report.kind, locale)}`);
-  const metrics = metricItems(report.metrics, locale).filter((m) => !/来源|source/i.test(m.unit));
+  const baseMetrics = report.kind === "daily" && availableCoreCount === 0
+    ? []
+    : metricItems(report.metrics, locale).filter((m) => !/来源|source/i.test(m.unit));
+  const metrics = [
+    ...baseMetrics,
+    ...(report.kind === "daily" && availableCoreCount === 0 && flashesCount > 0
+      ? [{ value: flashesCount, unit: t("条快讯", flashesCount === 1 ? "brief" : "briefs") }]
+      : []),
+    ...(supplementaryCount > 0
+      ? [{
+        value: supplementaryCount,
+        unit: t(
+          baseMetrics.length > 0 || flashesCount > 0 ? "条补充动态" : "条值得关注的动态",
+          supplementaryCount === 1 ? "notable update" : "notable updates",
+        ),
+      }]
+      : []),
+  ];
 
   return (
     <header className="pt-3 lg:pt-0">
@@ -221,12 +238,32 @@ function pagesOf(report: ReportDetail, leadStory: ReportCitation | null, locale:
   })).filter(p => p.clusters.length > 0);
 }
 
+function supplementaryOf(report: ReportDetail): ReportCitation[] {
+  if (report.kind !== "daily") return [];
+  const core = new Set([
+    ...report.sections.flatMap((s) => s.items.map(keyOf)),
+    ...report.flashes.map(keyOf),
+  ]);
+  return report.highlights.filter((c) => !core.has(keyOf(c)));
+}
+
 /** 2-3 line executive summary right below the meta strip naming the day's top 2-3 independent events. */
-function QuickSummary({ report, leadStory, pages }: { report: ReportDetail; leadStory: ReportCitation | null; pages: Page[] }) {
+function QuickSummary({ report, leadStory, pages, flashes, supplementary }: { report: ReportDetail; leadStory: ReportCitation | null; pages: Page[]; flashes: ReportCitation[]; supplementary: ReportCitation[] }) {
   const t = useT();
-  const entries = [leadStory, ...pages.flatMap((p) => p.clusters.map((cl) => cl.primary))].filter((c): c is ReportCitation => !!c?.available);
+  const coreEntries = [leadStory, ...pages.flatMap((p) => p.clusters.map((cl) => cl.primary))].filter((c): c is ReportCitation => !!c?.available);
+  const coreKeys = new Set(coreEntries.map(keyOf));
+  const entries = [...coreEntries, ...flashes, ...supplementary].filter((c): c is ReportCitation => !!c?.available);
   const byKey = new Map(entries.map(c => [keyOf(c), c]));
-  const priority = [leadStory, ...report.highlights.map(c => byKey.get(keyOf(c))), ...entries].filter((c): c is ReportCitation => !!c?.available);
+  const coreHighlights = report.highlights.filter((c) => coreKeys.has(keyOf(c)));
+  const suppHighlights = report.highlights.filter((c) => !coreKeys.has(keyOf(c)));
+  const priority = [
+    leadStory,
+    ...coreHighlights.map(c => byKey.get(keyOf(c))),
+    ...coreEntries,
+    ...flashes,
+    ...suppHighlights.map(c => byKey.get(keyOf(c))),
+    ...supplementary,
+  ].filter((c): c is ReportCitation => !!c?.available);
   const highlights = [...new Map(priority.map(c => [keyOf(c), c])).values()].slice(0, 3);
   if (!highlights.length) return null;
   return <section className="mt-5 rounded-card border border-line bg-well px-4 py-3.5" aria-label={t("今日重点关注", "Key developments")}>
@@ -240,14 +277,15 @@ function QuickSummary({ report, leadStory, pages }: { report: ReportDetail; lead
   </section>;
 }
 
-function LeadSection({ report, leadStory, count }: { report: ReportDetail; leadStory: ReportCitation | null; count: number }) {
+function LeadSection({ report, leadStory, count, kicker }: { report: ReportDetail; leadStory: ReportCitation | null; count: number; kicker?: string }) {
   const locale = useLocale();
   const t = useT();
-  const title = formatPowerCapacity(report.lead?.title ?? leadStory?.title ?? headline(report.kind, report.key, count, locale));
-  const dek = dekOf(report, leadStory);
+  const label = kicker ?? t("头条", "Lead story");
+  const title = formatPowerCapacity((kicker ? leadStory?.title : report.lead?.title) ?? leadStory?.title ?? headline(report.kind, report.key, count, locale));
+  const dek = kicker ? (leadStory?.summary ? formatPowerCapacity(leadStory.summary) : dekOf(report, leadStory)) : dekOf(report, leadStory);
   return (
-    <section id={leadStory ? (anchorOf(leadStory) ?? undefined) : undefined} aria-label={t("头条", "Lead story")} className="scroll-mt-[calc(var(--bar-h)+1.5rem)] border-b border-line-strong py-7">
-      <Kicker>{t("头条", "Lead story")}</Kicker>
+    <section id={leadStory ? (anchorOf(leadStory) ?? undefined) : undefined} aria-label={label} className="scroll-mt-[calc(var(--bar-h)+1.5rem)] border-b border-line-strong py-7">
+      <Kicker>{label}</Kicker>
       <div className="mt-3 flex items-start gap-5">
         <div className="w-full min-w-0 flex-1">
           <h2 className="text-ui-title-2 font-black leading-[1.32] tracking-[-0.02em] text-ink">
@@ -269,12 +307,19 @@ function LeadSection({ report, leadStory, count }: { report: ReportDetail; leadS
   );
 }
 
-function QuietFront({ lead }: { lead: NonNullable<ReportDetail["lead"]> }) {
+function QuietFront({ lead, kind }: { lead: NonNullable<ReportDetail["lead"]>; kind: ReportDetail["kind"] }) {
   const t = useT();
   return (
     <section aria-label={t("头版", "Front page")} className="py-10">
       <h2 className="text-ui-title-4 font-black leading-[1.3] tracking-[-0.02em] text-ink">{lead.title}</h2>
       {lead.leadParagraph && <p className="mt-4 text-ui-body leading-[1.85] text-ink-2">{lead.leadParagraph}</p>}
+      {kind === "daily" && (
+        <div className="mt-5">
+          <Link to="/all" className="inline-flex items-center gap-1 text-ui-body-sm font-medium text-accent transition-colors hover:underline">
+            {t(`${subjectAfter("查看全部", "动态")} →`, `Browse all ${SITE.subject} updates →`)}
+          </Link>
+        </div>
+      )}
     </section>
   );
 }
@@ -361,11 +406,25 @@ function History({ report, index }: { report: ReportDetail; index: ReportNavigat
 
 export function reportOutline(report: ReportDetail, locale: Locale): OutlineEntry[] {
   const t = translator(locale);
-  const pages = pagesOf(report, leadStoryOf(report), locale);
-  if (pages.length === 0 && report.flashes.length === 0) return [];
+  const leadStory = leadStoryOf(report);
+  const pages = pagesOf(report, leadStory, locale);
+  const supplementary = supplementaryOf(report);
+  const availableSupplementary = supplementary.filter((c) => c.available);
+  const availableFlashes = report.flashes.filter((f) => f.available);
+  const availableCoreCount = pages.reduce((sum, p) => sum + p.clusters.filter((c) => c.primary.available).length, 0) + (leadStory ? 1 : 0);
+  const flashLead = report.kind === "daily" && !report.leadItemId && availableCoreCount === 0 && availableFlashes.length > 0 ? availableFlashes[0]! : null;
+  const pickOnly = report.kind === "daily" && !report.leadItemId && availableCoreCount === 0 && availableFlashes.length === 0 && availableSupplementary.length > 0;
+  const extraSupplementary = pickOnly ? supplementary.filter((c) => keyOf(c) !== keyOf(availableSupplementary[0]!)) : supplementary;
+  const remainingFlashes = flashLead ? report.flashes.filter((f) => keyOf(f) !== keyOf(flashLead)) : report.flashes;
+  if (pages.length === 0 && remainingFlashes.length === 0 && extraSupplementary.length === 0) return [];
   return [
-    { id: "report-start", text: t("头条", "Lead story"), level: 2, mark: "" },
-    ...(report.kind === "daily" ? [{ id: "daily-other", text: t("今日其他动态", "Other developments"), level: 2, mark: "" }] : pages.map((p, i) => ({ id: p.id, text: p.label, level: 2, mark: pad(i + 1), note: t(`${p.clusters.length} 件`, `${p.clusters.length}`) }))),
+    { id: "report-start", text: flashLead ? t("快讯", "Brief") : pickOnly ? t("值得关注", "Notable update") : t("头条", "Lead story"), level: 2, mark: "" },
+    ...(report.kind === "daily"
+      ? [
+        ...(pages.length > 0 || remainingFlashes.length > 0 ? [{ id: "daily-other", text: t("今日其他动态", "Other developments"), level: 2, mark: "" }] : []),
+        ...(extraSupplementary.length > 0 ? [{ id: "daily-supplementary", text: pickOnly ? t("更多值得关注的动态", "More notable updates") : t("补充动态", "Notable updates"), level: 2, mark: "" }] : []),
+      ]
+      : pages.map((p, i) => ({ id: p.id, text: p.label, level: 2, mark: pad(i + 1), note: t(`${p.clusters.length} 件`, `${p.clusters.length}`) }))),
     ...(report.kind !== "daily" && report.flashes.length > 0 ? [{ id: "s-flash", text: t("快讯", "Briefs"), level: 2, mark: pad(pages.length + 1), note: t(`${report.flashes.length} 条`, `${report.flashes.length}`) }] : []),
   ];
 }
@@ -423,14 +482,25 @@ export function ReportPaper({ report, index }: { report: ReportDetail; index: Re
   const daily = report.kind === "daily";
   const leadStory = leadStoryOf(report);
   const pages = pagesOf(report, leadStory, locale);
-  const count = pages.reduce((sum, p) => sum + p.clusters.length, 0) + (leadStory ? 1 : 0);
-  const quiet = count === 0 && report.flashes.length === 0;
+  const supplementary = supplementaryOf(report);
+  const availableSupplementary = supplementary.filter((c) => c.available);
+  const availableFlashes = report.flashes.filter((f) => f.available);
+  const availableCoreCount = pages.reduce((sum, p) => sum + p.clusters.filter((c) => c.primary.available).length, 0) + (leadStory ? 1 : 0);
+  const flashLead = daily && !report.leadItemId && availableCoreCount === 0 && availableFlashes.length > 0 ? availableFlashes[0]! : null;
+  const pickOnly = daily && !report.leadItemId && availableCoreCount === 0 && availableFlashes.length === 0 && availableSupplementary.length > 0;
+  const visualLead = flashLead ?? (pickOnly ? availableSupplementary[0]! : null);
+  const visualKicker = flashLead ? t("快讯", "Brief") : pickOnly ? t("值得关注", "Notable update") : undefined;
+  const extraSupplementary = pickOnly && visualLead ? supplementary.filter((c) => keyOf(c) !== keyOf(visualLead)) : supplementary;
+  const remainingFlashes = flashLead ? report.flashes.filter((f) => keyOf(f) !== keyOf(flashLead)) : report.flashes;
+  const quiet = availableCoreCount === 0 && availableFlashes.length === 0 && availableSupplementary.length === 0;
   const slots: Array<[string, string | null]> = [
-    ["dek", dekOf(report, leadStory)],
+    ["dek", visualLead ? (visualLead.summary ? formatPowerCapacity(visualLead.summary) : dekOf(report, visualLead)) : dekOf(report, leadStory)],
     ...pages.flatMap((p) => [
       [`page:${p.id}`, p.summary] as [string, string | null],
       ...p.clusters.map(({ primary: c }) => [`story:${p.id}:${keyOf(c)}`, c.available ? (c.summary ? formatPowerCapacity(c.summary) : null) : null] as [string, string | null]),
     ]),
+    ...remainingFlashes.map((f) => [`flash:${keyOf(f)}`, f.available ? (f.summary ? formatPowerCapacity(f.summary) : null) : null] as [string, string | null]),
+    ...extraSupplementary.map((c) => [`supp:${keyOf(c)}`, c.available ? (c.summary ? formatPowerCapacity(c.summary) : null) : null] as [string, string | null]),
   ];
   const runs = linkMentions(slots.map(([, text]) => text), report.mentions);
   const linked = new Map(slots.map(([slot], i) => [slot, runs[i]]));
@@ -438,20 +508,24 @@ export function ReportPaper({ report, index }: { report: ReportDetail; index: Re
   return (
     <Linked.Provider value={linked}>
       <article className="[overflow-wrap:anywhere]">
-        <Masthead report={report} index={index} quiet={quiet} />
+        <Masthead report={report} index={index} quiet={quiet} availableCoreCount={availableCoreCount} flashesCount={availableFlashes.length} supplementaryCount={availableSupplementary.length} />
         {quiet ? (
-          report.lead && <QuietFront lead={report.lead} />
+          <QuietFront lead={report.lead ?? { title: t(REPORTS.quiet.title, "No major updates today"), leadParagraph: "" }} kind={report.kind} />
         ) : (
           <>
-            <QuickSummary report={report} leadStory={leadStory} pages={pages} />
-            <LeadSection report={report} leadStory={leadStory} count={count} />
+            <QuickSummary report={report} leadStory={visualLead ?? leadStory} pages={pages} flashes={remainingFlashes} supplementary={supplementary} />
+            {visualLead ? (
+              <LeadSection report={report} leadStory={visualLead} count={flashLead ? availableFlashes.length : availableSupplementary.length} kicker={visualKicker} />
+            ) : (
+              <LeadSection report={report} leadStory={leadStory} count={availableCoreCount} />
+            )}
           </>
         )}
 
-        {daily && (pages.length > 0 || report.flashes.length > 0) ? <SectionPage id="daily-other" label={t("今日其他动态", "Other developments")}>
+        {daily && (pages.length > 0 || remainingFlashes.length > 0) ? <SectionPage id="daily-other" label={t("今日其他动态", "Other developments")}>
           {pages.flatMap(p => p.clusters.map(({primary, related}) => <StoryRow key={keyOf(primary)} c={primary} related={related} slot={`story:${p.id}:${keyOf(primary)}`} />))}
-          {report.flashes.map(f => <StoryRow key={keyOf(f)} c={f} slot={`flash:${keyOf(f)}`} />)}
-        </SectionPage> : pages.map((p, i) => (
+          {remainingFlashes.map(f => <StoryRow key={keyOf(f)} c={f} slot={`flash:${keyOf(f)}`} />)}
+        </SectionPage> : !daily ? pages.map((p, i) => (
           <SectionPage key={p.id} id={p.id} no={i + 1} label={p.label}>
             {p.summary && (
               <p className="border-b border-line py-4 text-ui-body-sm leading-[1.8] text-ink-2">
@@ -465,7 +539,13 @@ export function ReportPaper({ report, index }: { report: ReportDetail; index: Re
               ))}
             </div>
           </SectionPage>
-        ))}
+        )) : null}
+
+        {daily && extraSupplementary.length > 0 && (
+          <SectionPage id="daily-supplementary" label={pickOnly ? t("更多值得关注的动态", "More notable updates") : t("补充动态", "Notable updates")}>
+            {extraSupplementary.map((c) => <StoryRow key={keyOf(c)} c={c} slot={`supp:${keyOf(c)}`} />)}
+          </SectionPage>
+        )}
 
         {!daily && report.flashes.length > 0 && (
           <SectionPage id="s-flash" no={pages.length + 1} label={t("快讯", "Briefs")}>

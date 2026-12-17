@@ -115,6 +115,55 @@ test("wecomDailyDigestMarkdown preserves original source links, omits withdrawn 
 
   const quiet = sampleDaily({ leadItemId: null, highlights: [], sections: [], flashes: [], metrics: { totalEvents: 0 } });
   assert.equal(wecomDailyDigestMarkdown(quiet), null, "quiet day yields no digest");
+
+  // Thin daily with supplementary picks shows both core and supplementary count.
+  const supp1 = citation({ itemId: "supp-1", title: "波兰 150 MW / 300 MWh 储能项目投运", summary: "项目正式投入商业运行。", sourceName: "ESS News" });
+  const supp2 = citation({ itemId: "supp-2", title: "得州 240 MW / 480 MWh 储能完成融资关闭", summary: "项目获得银团项目融资。", sourceName: "Energy-Storage.News" });
+  const thin = sampleDaily({
+    sections: [{ key: "policy", label: "政策与市场", summary: null, items: [report.sections[0]!.items[0]!] }],
+    highlights: [supp1, supp2],
+    flashes: [],
+    metrics: { totalEvents: 1, sourcesCount: 1, firstPartyEvents: 1 },
+  });
+  const thinMd = wecomDailyDigestMarkdown(thin)!.markdown;
+  assert.ok(thinMd.includes("共 1 件大事 · 2 条补充动态"), thinMd);
+  assert.ok(thinMd.includes("**头条**：英国批准首批 16 个长时储能项目"), thinMd);
+  assert.ok(thinMd.includes("波兰 150 MW / 300 MWh 储能项目投运"), thinMd);
+
+  // Pick-only daily uses honest non-headline copy instead of calling picks 大事/头条.
+  const pickOnly = sampleDaily({
+    leadItemId: null,
+    lead: { title: supp1.title, leadParagraph: supp1.summary! },
+    sections: [],
+    flashes: [],
+    highlights: [supp1, supp2],
+    metrics: { totalEvents: 0 },
+  });
+  const pickOnlyMd = wecomDailyDigestMarkdown(pickOnly)!.markdown;
+  assert.ok(pickOnlyMd.includes("共 2 条值得关注的动态"), pickOnlyMd);
+  assert.ok(pickOnlyMd.includes("**值得关注**：波兰 150 MW / 300 MWh 储能项目投运"), pickOnlyMd);
+  assert.ok(pickOnlyMd.includes("**更多动态**"), pickOnlyMd);
+  assert.ok(!pickOnlyMd.includes("**头条**"), pickOnlyMd);
+  assert.ok(!pickOnlyMd.includes("件大事"), pickOnlyMd);
+
+  // Withdrawn sole formal lead + flash + supplementary picks: WeCom and brief both lead with flash, not pick or 头条.
+  const withdrawnLead = citation({ itemId: "gone-lead", title: "已撤回的唯一正式头条", available: false });
+  const liveFlash = citation({ itemId: "live-flash", title: "德国电网发布跟进快讯", summary: "德国电网公布最新并网排期。", sourceName: "Terna" });
+  const flashFallback = sampleDaily({
+    leadItemId: null,
+    lead: { title: liveFlash.title, leadParagraph: liveFlash.summary! },
+    sections: [{ key: "policy", label: "政策与市场", summary: null, items: [withdrawnLead] }],
+    flashes: [liveFlash],
+    highlights: [supp1, supp2],
+    metrics: { totalEvents: 0 },
+  });
+  const flashMd = wecomDailyDigestMarkdown(flashFallback)!.markdown;
+  assert.ok(flashMd.includes("共 1 条快讯 · 2 条补充动态"), flashMd);
+  assert.ok(flashMd.includes("**快讯**：德国电网发布跟进快讯"), flashMd);
+  assert.ok(!flashMd.includes("**头条**"), flashMd);
+  const flashBrief = formatReportBrief(flashFallback, "https://besshot.fenglinai.com");
+  assert.ok(flashBrief.includes("1. 德国电网发布跟进快讯（Terna）"), flashBrief);
+  assert.ok(flashBrief.includes("2. 波兰 150 MW / 300 MWh 储能项目投运（ESS News）"), flashBrief);
 });
 
 test("daily digest safety valve defaults off and rejects non-today or pre-edition runs without touching DB", async () => {
@@ -136,8 +185,59 @@ test("daily digest safety valve defaults off and rejects non-today or pre-editio
 
 test("SSR renders honest homepage value proposition, click-to-subscribe report footer + brief button, and item subscription strip", async (t) => {
   const daily = sampleDaily();
-  const quiet = sampleDaily({ key: "2026-12-07", issueNumber: 76, leadItemId: null, lead: { title: "今日安静，无大事发生", leadParagraph: "过去 24 小时无新增大事。" }, highlights: [], sections: [], flashes: [], metrics: { totalEvents: 0 } });
-  const navIndex = [{ key: "2026-12-08", issueNumber: 77, title: daily.lead!.title }, { key: "2026-12-07", issueNumber: 76, title: quiet.lead!.title }];
+  const supp1 = citation({ itemId: "supp-1", title: "波兰 150 MW / 300 MWh 储能项目投运", summary: "波兰独立储能电站完成并网并投运。", sourceName: "ESS News" });
+  const supp2 = citation({ itemId: "supp-2", title: "智利 400 MW 储能获 EIB 贷款支持", summary: "欧洲投资银行提供长期项目贷款。", sourceName: "pv magazine" });
+  const thin = sampleDaily({
+    key: "2026-12-06",
+    issueNumber: 75,
+    sections: [{ key: "policy", label: "政策与市场", summary: null, items: [daily.sections[0]!.items[0]!] }],
+    highlights: [supp1, supp2],
+    flashes: [],
+    metrics: { totalEvents: 1, sourcesCount: 1, firstPartyEvents: 1 },
+  });
+  const pickOnly = sampleDaily({
+    key: "2026-12-05",
+    issueNumber: 74,
+    leadItemId: null,
+    lead: { title: supp1.title, leadParagraph: supp1.summary! },
+    sections: [],
+    flashes: [],
+    highlights: [supp1, supp2],
+    metrics: { totalEvents: 0 },
+  });
+  const withdrawnFormal = citation({ itemId: "gone-formal", title: "已撤回的正式头条", available: false });
+  const withdrawnToPick = sampleDaily({
+    key: "2026-12-04",
+    issueNumber: 73,
+    leadItemId: null,
+    lead: { title: supp1.title, leadParagraph: supp1.summary! },
+    sections: [{ key: "policy", label: "政策与市场", summary: null, items: [withdrawnFormal] }],
+    flashes: [],
+    highlights: [supp1, supp2],
+    metrics: { totalEvents: 0 },
+  });
+  const withdrawnToFlash = sampleDaily({
+    key: "2026-12-03",
+    issueNumber: 72,
+    leadItemId: null,
+    lead: { title: "德国电网发布跟进快讯", leadParagraph: "德国电网公布最新并网排期。" },
+    sections: [{ key: "policy", label: "政策与市场", summary: null, items: [withdrawnFormal] }],
+    flashes: [citation({ itemId: "live-flash", title: "德国电网发布跟进快讯", summary: "德国电网公布最新并网排期。", sourceName: "Terna" })],
+    highlights: [supp1, supp2],
+    metrics: { totalEvents: 0 },
+  });
+  const allWithdrawn = sampleDaily({
+    key: "2026-12-02",
+    issueNumber: 71,
+    leadItemId: null,
+    lead: { title: "今日暂无新增重要动态", leadParagraph: "" },
+    sections: [{ key: "policy", label: "政策与市场", summary: null, items: [withdrawnFormal] }],
+    flashes: [],
+    highlights: [{ ...supp1, available: false }],
+    metrics: { totalEvents: 0 },
+  });
+  const quiet = sampleDaily({ key: "2026-12-07", issueNumber: 76, leadItemId: null, lead: { title: "今日暂无新增重要动态", leadParagraph: "截至北京时间 12 月 7 日 08:00，本期监测范围内暂无达到日报收录标准的新增事件。" }, highlights: [], sections: [], flashes: [], metrics: { totalEvents: 0 } });
+  const navIndex = [{ key: "2026-12-08", issueNumber: 77, title: daily.lead!.title }, { key: "2026-12-07", issueNumber: 76, title: quiet.lead!.title }, { key: "2026-12-06", issueNumber: 75, title: thin.lead!.title }, { key: "2026-12-05", issueNumber: 74, title: pickOnly.lead!.title }];
   const web = await startWebServer(fakeApi((url) => {
     if (url.pathname === "/api/site/timeline") {
       return { filters: { channel: "all", category: null, tag: null }, cards: [], nextCursor: null, hot: null, dayCounts: {} };
@@ -145,6 +245,11 @@ test("SSR renders honest homepage value proposition, click-to-subscribe report f
     if (url.pathname === "/api/site/reports/daily/latest-page") return { index: navIndex, report: daily };
     if (url.pathname === "/api/site/reports/daily/2026-12-08") return daily;
     if (url.pathname === "/api/site/reports/daily/2026-12-07") return quiet;
+    if (url.pathname === "/api/site/reports/daily/2026-12-06") return thin;
+    if (url.pathname === "/api/site/reports/daily/2026-12-05") return pickOnly;
+    if (url.pathname === "/api/site/reports/daily/2026-12-04") return withdrawnToPick;
+    if (url.pathname === "/api/site/reports/daily/2026-12-03") return withdrawnToFlash;
+    if (url.pathname === "/api/site/reports/daily/2026-12-02") return allWithdrawn;
     if (url.pathname.startsWith("/api/site/reports/daily/navigation/")) return { items: navIndex };
     if (url.pathname === "/api/site/items/summary-item") {
       return itemDetail({ id: "summary-item", title: "海外储能招标动态", readingMode: "summary-only", body: null, hasTranslation: false, markdownAvailable: false });
@@ -177,9 +282,53 @@ test("SSR renders honest homepage value proposition, click-to-subscribe report f
     assert.ok(!/钒液流|寰泰/.test(html), `${path} stays industry-neutral`);
   }
 
-  // Quiet day keeps subscription without a copy-brief action.
+  // Thin daily renders supplementary picks visibly on web, matching brief/WeCom.
+  const thinHtml = await (await fetch(`${web.origin}/daily/2026-12-06`)).text();
+  const $thin = cheerio.load(thinHtml);
+  assert.ok(thinHtml.includes("补充动态"), "thin daily shows supplementary section heading");
+  assert.ok(thinHtml.includes("波兰 150 MW / 300 MWh 储能项目投运"), "supplementary pick 1 is visible on web");
+  assert.ok(thinHtml.includes("智利 400 MW 储能获 EIB 贷款支持"), "supplementary pick 2 is visible on web");
+  assert.equal($thin("section[aria-label='今日重点关注'] li").length, 3, "quick summary lists core lead + 2 supplementary picks");
+
+  // Pick-only daily renders first pick as visual top story (not quiet, not formal 头条) and keeps copy-brief action.
+  const pickOnlyHtml = await (await fetch(`${web.origin}/daily/2026-12-05`)).text();
+  const $pickOnly = cheerio.load(pickOnlyHtml);
+  assert.ok(pickOnlyHtml.includes("值得关注"), "pick-only daily labels visual lead honestly");
+  assert.ok(pickOnlyHtml.includes("更多值得关注的动态"), "remaining picks render below visual lead");
+  assert.match($pickOnly("article header").text(), /2\s*条值得关注的动态/, "masthead reflects supplementary count");
+  assert.equal($pickOnly("section[aria-label='头版']").length, 0, "pick-only daily is not rendered as quiet");
+  assert.deepEqual($pickOnly("article footer button").toArray().map((el) => $pickOnly(el).text().trim()), ["复制群简报", "订阅每日 08:00 日报"]);
+
+  // Withdrawn sole formal lead + 2 supplementary picks: Pick 1 appears once as visual lead (no duplicate), masthead shows 0 大事 / 2 值得关注的动态, withdrawn formal stays struck through.
+  const withdrawnToPickHtml = await (await fetch(`${web.origin}/daily/2026-12-04`)).text();
+  const $wPick = cheerio.load(withdrawnToPickHtml);
+  assert.match($wPick("article header").text(), /2\s*条值得关注的动态/, "masthead omits withdrawn formal event count");
+  assert.doesNotMatch($wPick("article header").text(), /件大事/, "withdrawn formal event is not counted as 大事");
+  assert.equal($wPick("section[aria-label='值得关注'] h2").text().trim(), supp1.title, "pick 1 becomes visual lead");
+  assert.equal($wPick("#daily-supplementary article").length, 1, "pick 1 is not duplicated in supplementary list");
+  assert.ok($wPick("#daily-supplementary").text().includes(supp2.title));
+  assert.ok($wPick("#daily-other .line-through").text().includes("已撤回的正式头条"), "withdrawn formal entry stays struck through");
+
+  // Withdrawn sole formal lead + flash + 2 picks: flash becomes visual lead (no duplicate) and both picks stay in 补充动态.
+  const withdrawnToFlashHtml = await (await fetch(`${web.origin}/daily/2026-12-03`)).text();
+  const $wFlash = cheerio.load(withdrawnToFlashHtml);
+  assert.match($wFlash("article header").text(), /1\s*条快讯/, "masthead counts available flash");
+  assert.match($wFlash("article header").text(), /2\s*条补充动态/);
+  assert.equal($wFlash("section[aria-label='快讯'] h2").text().trim(), "德国电网发布跟进快讯");
+  assert.equal($wFlash("#daily-supplementary article").length, 2);
+
+  // All entries withdrawn: enters quiet state instead of showing "这一天的 1 件储能大事".
+  const allWithdrawnHtml = await (await fetch(`${web.origin}/daily/2026-12-02`)).text();
+  const $allW = cheerio.load(allWithdrawnHtml);
+  assert.equal($allW("section[aria-label='头版'] h2").text().trim(), "今日暂无新增重要动态");
+  assert.ok(!allWithdrawnHtml.includes("这一天的 1 件储能大事"), "never fabricates a core story count when all entries are withdrawn");
+  assert.deepEqual($allW("article footer button").toArray().map((el) => $allW(el).text().trim()), ["订阅每日 08:00 日报"]);
+
+  // Quiet day keeps subscription without a copy-brief action and guides readers to /all.
   const quietHtml = await (await fetch(`${web.origin}/daily/2026-12-07`)).text();
   const $quiet = cheerio.load(quietHtml);
+  assert.ok(quietHtml.includes("今日暂无新增重要动态"));
+  assert.equal($quiet("section[aria-label='头版'] a[href='/all']").text().trim(), "查看全部储能动态 →");
   assert.deepEqual($quiet("article footer button").toArray().map((el) => $quiet(el).text().trim()), ["订阅每日 08:00 日报"]);
   assert.equal($quiet("article footer figure").length, 0);
 

@@ -10,7 +10,12 @@ export const SELECTION = {
    *   T1 官方一手（官网、官方博客、机构）· T1_5 官方账号、准官方创作者 · T2 媒体与个人
    * 分级 EXCLUDE_MP 以及这里没有列出的分级，不参与精选评分（只进“全部动态”）。
    */
-  thresholds: { T1: 60, T1_5: 65, T2: 76 } as Record<string, number>,
+  thresholds: { T1: 60, T1_5: 65, T2: 70 } as Record<string, number>,
+  /**
+   * 日报「补充动态」按信源分级的最低分门槛：当核心要闻不足 3 条时，用于补足至合计 3 条。
+   * T1 / T1_5 保持与精选线一致，T2 放宽至 65（待扩大样本验证）；不在此表中的分级不参与补选。
+   */
+  dailyPickThresholds: { T1: 60, T1_5: 65, T2: 65 } as Record<string, number>,
   /**
    * 信源类别 → 门槛下限（当前未启用额外类别门槛，保持空对象）。
    */
