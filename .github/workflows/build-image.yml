@@ -27,7 +27,7 @@ concurrency:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     env:
       TCR_REGISTRY: ${{ vars.TCR_REGISTRY || 'ccr.ccs.tencentyun.com' }}
       TCR_NAMESPACE: ${{ secrets.TCR_NAMESPACE }}
@@ -49,6 +49,18 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Limit Docker concurrent uploads for Tencent TCR
+        run: |
+          set -eu
+          sudo mkdir -p /etc/docker
+          if [ -f /etc/docker/daemon.json ]; then
+            sudo jq '. + {"max-concurrent-uploads": 1}' /etc/docker/daemon.json | sudo tee /etc/docker/daemon.json.tmp >/dev/null
+            sudo mv /etc/docker/daemon.json.tmp /etc/docker/daemon.json
+          else
+            echo '{"max-concurrent-uploads": 1}' | sudo tee /etc/docker/daemon.json >/dev/null
+          fi
+          sudo systemctl restart docker
+
       - name: Log in to Tencent TCR
         env:
           TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
@@ -56,21 +68,6 @@ jobs:
         run: |
           set -eu
           printf '%s' "$TCR_PASSWORD" | docker login "$TCR_REGISTRY" -u "$TCR_USERNAME" --password-stdin
-
-      - name: Sync postgres:17-alpine to TCR (if missing or requested)
-        env:
-          SYNC_POSTGRES: ${{ inputs.sync_postgres || false }}
-        run: |
-          set -eu
-          pg_image="${TCR_REGISTRY}/${TCR_NAMESPACE}/postgres:17-alpine"
-          if [ "$SYNC_POSTGRES" = "true" ] || ! docker manifest inspect "$pg_image" >/dev/null 2>&1; then
-            echo "Syncing postgres:17-alpine -> $pg_image"
-            docker pull --platform linux/amd64 postgres:17-alpine
-            docker tag postgres:17-alpine "$pg_image"
-            docker push "$pg_image"
-          else
-            echo "Found $pg_image in TCR; skipping postgres sync."
-          fi
 
       - name: Build and push besshot-app
         run: |
@@ -81,9 +78,29 @@ jobs:
             -t "${app_image}:latest" \
             -t "${app_image}:sha-${short_sha}" \
             .
-          docker push "${app_image}:latest"
-          docker push "${app_image}:sha-${short_sha}"
+          for tag in "latest" "sha-${short_sha}"; do
+            ok=0
+            for attempt in 1 2 3; do
+              echo "Pushing ${app_image}:${tag} (attempt ${attempt}/3)..."
+              if docker push "${app_image}:${tag}"; then
+                ok=1
+                break
+              fi
+              echo "Push failed on attempt ${attempt}, retrying in 15s..." >&2
+              sleep 15
+            done
+            [ "$ok" -eq 1 ] || exit 1
+          done
           echo "Pushed ${app_image}:latest and ${app_image}:sha-${short_sha}"
+
+      - name: Sync postgres:17-alpine to TCR (manual only)
+        if: ${{ inputs.sync_postgres == true }}
+        run: |
+          set -eu
+          pg_image="${TCR_REGISTRY}/${TCR_NAMESPACE}/postgres:17-alpine"
+          docker pull --platform linux/amd64 postgres:17-alpine
+          docker tag postgres:17-alpine "$pg_image"
+          docker push "$pg_image"
 
       - name: Log out of Tencent TCR
         if: always()
