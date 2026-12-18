@@ -1,0 +1,34 @@
+# 腾讯云 TCR 个人版部署覆盖配置（配合 docker-compose.yml 使用，无需在服务器上本地 build）。
+#
+# 首次使用前：
+#   1. 在服务器上登录一次腾讯云镜像仓库：
+#      docker login ccr.ccs.tencentyun.com -u <你的TCR用户名>
+#   2. 在服务器的 .env 中追加一行（填你在腾讯云建的命名空间）：
+#      TCR_NAMESPACE=<你的命名空间>
+#
+# 启动 / 更新顺序（先拉镜像，再停旧服务、跑迁移、启动新服务）：
+#   git pull
+#   docker compose -f docker-compose.yml -f docker-compose.tcr.yml pull
+#   docker compose -f docker-compose.yml -f docker-compose.tcr.yml stop api worker web
+#   docker compose -f docker-compose.yml -f docker-compose.tcr.yml run --rm setup && docker compose -f docker-compose.yml -f docker-compose.tcr.yml up -d
+#
+# 可选回滚：在 .env 中设置 BESSHOT_IMAGE_TAG=sha-<7位提交号> 后重复上述更新命令。
+
+x-tcr-app: &tcr-app
+  image: ${TCR_REGISTRY:-ccr.ccs.tencentyun.com}/${TCR_NAMESPACE:?请在 .env 中设置 TCR_NAMESPACE}/besshot-app:${BESSHOT_IMAGE_TAG:-latest}
+
+services:
+  db:
+    image: ${TCR_REGISTRY:-ccr.ccs.tencentyun.com}/${TCR_NAMESPACE:?请在 .env 中设置 TCR_NAMESPACE}/postgres:17-alpine
+
+  setup:
+    <<: *tcr-app
+
+  api:
+    <<: *tcr-app
+
+  worker:
+    <<: *tcr-app
+
+  web:
+    <<: *tcr-app

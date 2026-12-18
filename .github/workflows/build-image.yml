@@ -1,0 +1,90 @@
+# 在 GitHub 海外构建机上打包生产镜像并推送到腾讯云 TCR 个人版，
+# 避免在国内本机或云服务器上直连 Docker Hub 超时。
+# 需要在仓库 Settings -> Secrets and variables -> Actions 中配置：
+#   TCR_USERNAME   腾讯云容器镜像服务个人版登录用户名
+#   TCR_PASSWORD   腾讯云容器镜像服务个人版登录密码
+#   TCR_NAMESPACE  腾讯云容器镜像服务命名空间
+name: Build and Push to Tencent TCR
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sync_postgres:
+        description: "强制重新同步 postgres:17-alpine 到腾讯云 TCR"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-tcr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TCR_REGISTRY: ${{ vars.TCR_REGISTRY || 'ccr.ccs.tencentyun.com' }}
+      TCR_NAMESPACE: ${{ secrets.TCR_NAMESPACE }}
+    steps:
+      - name: Check TCR secrets
+        env:
+          TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
+          TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
+        run: |
+          set -eu
+          missing=""
+          [ -n "$TCR_USERNAME" ] || missing="$missing TCR_USERNAME"
+          [ -n "$TCR_PASSWORD" ] || missing="$missing TCR_PASSWORD"
+          [ -n "$TCR_NAMESPACE" ] || missing="$missing TCR_NAMESPACE"
+          if [ -n "$missing" ]; then
+            echo "Missing required repository secrets:$missing" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Log in to Tencent TCR
+        env:
+          TCR_USERNAME: ${{ secrets.TCR_USERNAME }}
+          TCR_PASSWORD: ${{ secrets.TCR_PASSWORD }}
+        run: |
+          set -eu
+          printf '%s' "$TCR_PASSWORD" | docker login "$TCR_REGISTRY" -u "$TCR_USERNAME" --password-stdin
+
+      - name: Sync postgres:17-alpine to TCR (if missing or requested)
+        env:
+          SYNC_POSTGRES: ${{ inputs.sync_postgres || false }}
+        run: |
+          set -eu
+          pg_image="${TCR_REGISTRY}/${TCR_NAMESPACE}/postgres:17-alpine"
+          if [ "$SYNC_POSTGRES" = "true" ] || ! docker manifest inspect "$pg_image" >/dev/null 2>&1; then
+            echo "Syncing postgres:17-alpine -> $pg_image"
+            docker pull --platform linux/amd64 postgres:17-alpine
+            docker tag postgres:17-alpine "$pg_image"
+            docker push "$pg_image"
+          else
+            echo "Found $pg_image in TCR; skipping postgres sync."
+          fi
+
+      - name: Build and push besshot-app
+        run: |
+          set -eu
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          app_image="${TCR_REGISTRY}/${TCR_NAMESPACE}/besshot-app"
+          docker build --platform linux/amd64 \
+            -t "${app_image}:latest" \
+            -t "${app_image}:sha-${short_sha}" \
+            .
+          docker push "${app_image}:latest"
+          docker push "${app_image}:sha-${short_sha}"
+          echo "Pushed ${app_image}:latest and ${app_image}:sha-${short_sha}"
+
+      - name: Log out of Tencent TCR
+        if: always()
+        run: docker logout "$TCR_REGISTRY" || true
